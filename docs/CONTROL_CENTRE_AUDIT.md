@@ -82,3 +82,8 @@ Bootstrap failure: `curl: (35) OpenSSL SSL_connect: SSL_ERROR_SYSCALL in connect
 8. Confirm listener/callback/worker teardown and no timers after close/onStop/shutdown across repeated opens and configuration changes. Existing audio readback cadence is not an exact-refresh promise.
 
 This change does not certify the prior widget work, licensed Weather transport, widget orphan handling or the overall application for release.
+
+
+## Integration with updated main
+
+Merged `main` through `42f2108`, retaining source version 1.7.0 / versionCode 170, its Control Centre visual/inset improvements and test-stability fixes. The new shade lifecycle test now also pins Robolectric to SDK 34, matching upstream. Documentation conflicts were reconciled without treating upstream historical APK reports as verification of this combined source. `main`'s protected WRITE_SECURE_SETTINGS declaration is retained unchanged; the earlier unchanged-permission check describes the pre-merge patch. No new Android capability is inferred from that declaration.

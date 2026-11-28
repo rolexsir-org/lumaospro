@@ -21,10 +21,12 @@ import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 import org.robolectric.annotation.LooperMode
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
 @LooperMode(LooperMode.Mode.PAUSED)
 class ShadeLifecycleTest {
     @Test fun `open mode transitions close and recreation own exactly one collector`() = runTest {

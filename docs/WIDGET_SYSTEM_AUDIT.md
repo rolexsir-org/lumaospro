@@ -1,6 +1,6 @@
-# Existing eight-widget system — implementation audit and hardening
+# LumaOS Pro 1.7.0 — existing eight-widget audit and hardening
 
-Audit date: **2026-11-27**. Scope: the eight existing widgets only, API 26–36.
+Audit date: **2026-11-27**. Scope: the eight existing widgets only, API 26–36. Current source identity after integrating `main`: **1.7.0 / `versionCode` 170**. The evidence below remains scoped to the source and environment actually inspected.
 
 **Status: implementation changes made; NOT production signed off.** No Android toolchain, APK, emulator or physical device is available in this workspace. The requested test/lint/build commands were attempted and blocked during provisioning. Source review, test additions and XML checks are not substitutes for running Android tests or inspecting a packaged APK.
 
@@ -220,3 +220,19 @@ Run against API 26–27 and recent Android including API 36, in Luma Home and an
 - [ ] Observe CPU, binder bitmap payload/memory, callback teardown, job cancellation and background execution/Doze. Confirm no new service or duplicate battery/media listener.
 
 **Release gates still open:** Android build/tests/lint/APK verification; physical-device visual/behavior sign-off; licensed production Weather transport; safe automatic orphan/startup reconciliation. This change set is a hardening implementation, not a claim that those gates passed.
+
+
+## Upstream integration and historical build records
+
+The branch incorporates `main` through `42f2108`, including its 1.7.0 version bump, Control Centre visual refinements and test-stability fixes. The detailed hardening findings and pending release gates above remain in force.
+
+The earlier upstream audit records these **historical**, debug-signed artifacts:
+
+| Upstream-reported artifact | Upstream-reported SHA-256 |
+| --- | --- |
+| `artifacts/app-debug.apk` | `08c354d993bb9fc454a7dc72ada84d6cec8c131f032609738b45f03bcf90e9ef` |
+| `artifacts/theme-lab/app-debug.apk` | `4a3cdc47ae5d226050acfc7f7f493b944c9aff14f6ebfa61bee38d09c0d8f713` |
+
+That record reports an alternate Android 36 / Kotlin / D8 debug build, APK v2/v3 signature checks, packaged provider/configuration/job/host checks, and coordinate/screen-time smoke checks. These reports are preserved for provenance; those artifacts and checks have **not** been reproduced or verified against this merged branch. Their embedded versions are not independently verified here. Rebuild the combined 1.7.0 source and inspect its resulting APK before making current-build claims. Historical APK checks do not establish that the new host-restore receiver or subsequent widget/control changes were compiled or tested.
+
+`main` also adds the protected `WRITE_SECURE_SETTINGS` manifest declaration. It is inherited unchanged here, not a newly granted capability or permission bypass; source permission-equality results earlier in this audit describe the pre-merge branch check, not the combined manifest versus its original base.

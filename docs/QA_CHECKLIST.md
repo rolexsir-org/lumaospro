@@ -1,6 +1,8 @@
-# LumaOS Pro 1.6.0 — Design System QA Checklist
+# LumaOS Pro 1.7.0 — Design System QA Checklist
 
-Current source identity: **1.6.0 / `versionCode` 160**. Historical PASS results below are not a new release sign-off. The [widget implementation audit](WIDGET_SYSTEM_AUDIT.md) was rechecked on 2026-11-27: implementation fixes and regression tests were added, but test/lint/build are blocked by toolchain provisioning, APK inspection is blocked, and all device checks remain pending. Licensed production Weather transport and safe automatic orphan reconciliation remain release gates.
+Current source identity: **1.7.0 / `versionCode` 170** (retained from `main`). Historical PASS results below are not a new release sign-off. The [widget implementation audit](WIDGET_SYSTEM_AUDIT.md) was rechecked on 2026-11-27: implementation fixes and regression tests were added, but test/lint/build are blocked by toolchain provisioning, APK inspection is blocked, and all device checks remain pending. Licensed production Weather transport and safe automatic orphan reconciliation remain release gates.
+
+The merged branch retains `main`'s Control Centre refinements and test-stability fixes. Earlier upstream APK reports are preserved as historical records in the widget audit; they do not verify the combined source.
 
 This checklist separates **what has been verified in this workspace** from **what
 must be verified on a device or in a real build**. Nothing in the "device" section
