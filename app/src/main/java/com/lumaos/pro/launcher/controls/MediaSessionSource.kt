@@ -50,8 +50,10 @@ class MediaSessionSource(context: Context) {
     private var onChanged: (() -> Unit)? = null
 
     private val sessionsChanged = MediaSessionManager.OnActiveSessionsChangedListener { sessions ->
-        attach(sessions.orEmpty())
-        notifyChanged()
+        if (onChanged != null) {
+            attach(sessions.orEmpty())
+            notifyChanged()
+        }
     }
 
     private val controllerCallback = object : MediaController.Callback() {
@@ -73,6 +75,8 @@ class MediaSessionSource(context: Context) {
     }
 
     fun refresh() {
+        // A queued session-destroyed callback must never resurrect a closed shade.
+        if (onChanged == null) return
         if (!hasAccess()) {
             detach()
             notifyChanged()
@@ -171,6 +175,7 @@ class MediaSessionSource(context: Context) {
 
     /** The real session state, or null when Android reports nothing playable. */
     fun snapshot(): MediaSnapshot? {
+        if (!hasAccess()) return null
         val controller = selected() ?: return null
         val metadata = runCatching { controller.metadata }.getOrNull()
         val state = runCatching { controller.playbackState }.getOrNull()
@@ -212,9 +217,10 @@ class MediaSessionSource(context: Context) {
     }
 
     /** Album art as Android supplies it, downscaled for a 56dp tile. */
-    fun artwork(maxEdgePx: Int = ARTWORK_EDGE_PX): Bitmap? = artworkBitmap(
-        runCatching { selected()?.metadata }.getOrNull(), maxEdgePx
-    )
+    fun artwork(maxEdgePx: Int = ARTWORK_EDGE_PX): Bitmap? {
+        if (!hasAccess()) return null
+        return artworkBitmap(runCatching { selected()?.metadata }.getOrNull(), maxEdgePx)
+    }
 
     private fun artworkBitmap(metadata: MediaMetadata?, maxEdgePx: Int = ARTWORK_EDGE_PX): Bitmap? {
         if (metadata == null) return null
@@ -239,6 +245,7 @@ class MediaSessionSource(context: Context) {
      * refused, so the panel never animates a button as though it had worked.
      */
     fun command(command: MusicCommand): Boolean {
+        if (!hasAccess()) return false
         val controller = selected() ?: return false
         val actions = runCatching { controller.playbackState?.actions ?: 0L }.getOrDefault(0L)
         val operation = MusicLogic.transportAction(command, actions) ?: return false
@@ -249,7 +256,17 @@ class MediaSessionSource(context: Context) {
                 com.lumaos.pro.launcher.widgets.music.TransportAction.NEXT -> controls.skipToNext()
                 com.lumaos.pro.launcher.widgets.music.TransportAction.PLAY -> controls.play()
                 com.lumaos.pro.launcher.widgets.music.TransportAction.PAUSE -> controls.pause()
-                com.lumaos.pro.launcher.widgets.music.TransportAction.TOGGLE -> controls.play()
+                com.lumaos.pro.launcher.widgets.music.TransportAction.TOGGLE -> {
+                    val state = controller.playbackState ?: return@runCatching false
+                    val playing = kindOf(state) == SessionKind.PLAYING
+                    if ((command == MusicCommand.PLAY && playing) ||
+                        (command == MusicCommand.PAUSE && state.state == PlaybackState.STATE_PAUSED)) return@runCatching true
+                    val down = controller.dispatchMediaButtonEvent(android.view.KeyEvent(
+                        android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE))
+                    val up = controller.dispatchMediaButtonEvent(android.view.KeyEvent(
+                        android.view.KeyEvent.ACTION_UP, android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE))
+                    if (!down || !up) return@runCatching false
+                }
             }
             true
         }.getOrElse {
@@ -260,6 +277,7 @@ class MediaSessionSource(context: Context) {
 
     /** Seek only a currently selected player that still advertises seeking. */
     fun seekTo(positionMs: Long, expectedSessionId: Long?): Boolean {
+        if (!hasAccess()) return false
         val controller = selected() ?: return false
         if (expectedSessionId == null || sessionId(controller.sessionToken) != expectedSessionId) return false
         val actions = runCatching { controller.playbackState?.actions ?: 0L }.getOrDefault(0L)

@@ -1,6 +1,7 @@
 package com.lumaos.pro.launcher.core
 
 import android.app.Application
+import kotlinx.coroutines.launch
 import com.lumaos.pro.launcher.core.util.LumaLog
 import com.lumaos.pro.launcher.intelligence.StartupTracker
 import com.lumaos.pro.launcher.launcher.home.Typefaces
@@ -32,16 +33,25 @@ class LumaApp : Application() {
 
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
         super.onConfigurationChanged(newConfig)
-        if (::core.isInitialized) core.themes.onConfiguration(newConfig)
+        if (::core.isInitialized) {
+            core.themes.onConfiguration(newConfig)
+            com.lumaos.pro.launcher.widgets.builtin.BuiltinWidgets.scope.launch {
+                com.lumaos.pro.launcher.widgets.builtin.BuiltinWidgets.refreshAll(applicationContext)
+            }
+        }
     }
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         if (::core.isInitialized) core.onTrimMemory(level)
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            com.lumaos.pro.launcher.widgets.WidgetGlassRenderer.clearCache()
+        }
     }
 
     override fun onLowMemory() {
         super.onLowMemory()
         if (::core.isInitialized) core.onLowMemory()
+        com.lumaos.pro.launcher.widgets.WidgetGlassRenderer.clearCache()
     }
 }

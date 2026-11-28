@@ -33,6 +33,8 @@ class QuickControlsViewTest {
     private val streamWrites = mutableListOf<Triple<AudioStream, Float, Boolean>>()
     private var soundSettingsOpened = 0
     private var displaySettingsOpened = 0
+    private var outputOpened = 0
+    private var mediaAccess = false
     private val host = object : QuickControlsHost {
         override fun theme(): ResolvedTheme = theme
         override fun glassPalette(): GlassPalette = GlassMaterials.palette(theme, GlassCapabilities.DEFAULT)
@@ -40,7 +42,7 @@ class QuickControlsViewTest {
         override fun motion(): MotionPolicy = MotionPolicy.DEFAULT
         override fun availableWidthDp() = 320
         override fun mediaArtwork(): Drawable? = null
-        override fun mediaAccessGranted() = false
+        override fun mediaAccessGranted() = mediaAccess
         override fun onTileTap(id: TileId) = Unit
         override fun onTileLongPress(id: TileId) = Unit
         override fun onBrightnessChanged(fraction: Float, commit: Boolean) = Unit
@@ -51,6 +53,7 @@ class QuickControlsViewTest {
         override fun onToggleSoundMode() = Unit
         override fun onOpenSoundSettings() { soundSettingsOpened++ }
         override fun onOpenDisplaySettings() { displaySettingsOpened++ }
+        override fun onOpenAudioOutput() { outputOpened++ }
         override fun onMediaCommand(command: MusicCommand) = Unit
         override fun onMediaSeek(positionMs: Long, sessionId: Long?) = Unit
         override fun onNeedsWriteSettings() = Unit
@@ -110,6 +113,7 @@ class QuickControlsViewTest {
 
     @Test
     fun seekControlOnlyAppearsForSeekableLiveSession() {
+        mediaAccess = true
         fun expandedMedia(canSeek: Boolean): QuickControlsView {
             val view = QuickControlsView(context, host)
             val media = MediaSnapshot.EMPTY.copy(title = "Track", positionMs = 1000L,
@@ -225,4 +229,53 @@ class QuickControlsViewTest {
             up.recycle()
         }
     }
+    @Test fun everyModeTransitionRetainsOneCopyOfEveryAvailableTileAndSection() {
+        val view = QuickControlsView(context, host)
+        val snapshot = QuickControlsSnapshot(nfcAvailable = true, castAvailable = true, cameraAvailable = true,
+            powerSettingsAvailable = true, locationSettingsAvailable = true)
+        view.rebuild(snapshot, true)
+        fun texts(root: View): List<String> = when (root) {
+            is TextView -> listOf(root.text.toString())
+            is ViewGroup -> (0 until root.childCount).flatMap { texts(root.getChildAt(it)) }
+            else -> emptyList()
+        }
+        val labels = listOf(R.string.qc_connectivity, R.string.qc_system_controls, R.string.qc_levels,
+            R.string.qc_tile_wifi, R.string.qc_tile_mobile_data, R.string.qc_tile_bluetooth,
+            R.string.qc_tile_airplane, R.string.qc_tile_hotspot, R.string.qc_tile_torch,
+            R.string.qc_tile_rotation, R.string.qc_tile_focus, R.string.qc_tile_location,
+            R.string.qc_tile_power_save, R.string.qc_tile_nfc)
+        repeat(3) {
+            com.lumaos.pro.launcher.context.ContextProfile.entries.forEach { profile ->
+                val presentation = ShadeModePolicy.resolve(ShadeModeState(profile), 1L, context.packageName)
+                view.applyMode(presentation, true)
+                view.update(snapshot, true)
+                val rendered = texts(view)
+                labels.forEach { resource ->
+                    val label = context.getString(resource)
+                    assertEquals("$profile: $label", 1, rendered.count { it == label })
+                }
+                val system = findView(view) { it is TextView && it.text == context.getString(R.string.qc_system_controls) }!!
+                val levels = findView(view) { it is TextView && it.text == context.getString(R.string.qc_levels) }!!
+                if (profile == com.lumaos.pro.launcher.context.ContextProfile.WORK ||
+                    profile == com.lumaos.pro.launcher.context.ContextProfile.STUDY) {
+                    assertTrue(view.indexOfChild(system) < view.indexOfChild(levels))
+                } else assertTrue(view.indexOfChild(levels) < view.indexOfChild(system))
+            }
+        }
+    }
+
+    @Test fun outputRouteDoesNotDependOnSeekMetadataOrInventADeviceName() {
+        mediaAccess = true
+        val view = QuickControlsView(context, host)
+        val media = MediaSnapshot.EMPTY.copy(title = "Track", remotePlayback = true)
+        view.rebuild(QuickControlsSnapshot(media = media), false)
+        val output = findView(view) { it is TextView && it.text == context.getString(R.string.qc_output_remote) }
+        assertTrue(output != null)
+        output!!.performClick()
+        assertEquals(1, outputOpened)
+        mediaAccess = false
+        view.update(QuickControlsSnapshot(media = media), false)
+        assertTrue(findView(view) { it is TextView && it.text == context.getString(R.string.qc_output_remote) } == null)
+    }
+
 }

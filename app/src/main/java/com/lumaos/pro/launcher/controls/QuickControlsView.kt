@@ -52,6 +52,7 @@ interface QuickControlsHost {
     fun onToggleSoundMode()
     fun onOpenSoundSettings()
     fun onOpenDisplaySettings()
+    fun onOpenAudioOutput()
     fun onMediaCommand(command: MusicCommand)
     fun onMediaSeek(positionMs: Long, sessionId: Long?)
     fun onNeedsWriteSettings()
@@ -113,16 +114,50 @@ class QuickControlsView(
     private var seeking = false
     private var progressUpdate: Runnable? = null
     private val sectionLabels = mutableListOf<TextView>()
+    private val connectivityLabel = sectionLabel(R.string.qc_connectivity)
+    private val levelsLabel = sectionLabel(R.string.qc_levels)
+    private val systemLabel = sectionLabel(R.string.qc_system_controls)
+    private val levelsRow = LinearLayout(context).apply { orientation = HORIZONTAL }
+    private var mode = ShadeModePolicy.resolve(ShadeModeState(), System.currentTimeMillis(), context.packageName)
+
+    fun applyMode(presentation: ShadeModePresentation, torchCapable: Boolean) {
+        if (mode == presentation) return
+        val layoutChanged = mode.sections != presentation.sections || mode.systemPriority != presentation.systemPriority
+        mode = presentation
+        if (layoutChanged) {
+            applySectionOrder()
+            update(snapshot, torchCapable)
+        }
+    }
+
+    private fun orderedTiles(state: QuickControlsSnapshot, torchCapable: Boolean) =
+        ShadeModePolicy.tiles(QuickControlsPolicy.tilesFor(state, torchCapable), mode)
+
+    private fun applySectionOrder() {
+        val sections = mapOf(
+            ShadeControlSection.CONNECTIVITY to listOf(connectivityLabel, connectivityGroup),
+            ShadeControlSection.MEDIA to listOf(mediaCard),
+            ShadeControlSection.LEVELS to listOf(levelsLabel, levelsRow, audioToggle, audioDetails, displayButton),
+            ShadeControlSection.SYSTEM to listOf(systemLabel, tileGrid)
+        )
+        mode.sections.flatMap { sections.getValue(it) }.forEachIndexed { index, view ->
+            if (indexOfChild(view) != index) {
+                val params = view.layoutParams
+                removeView(view)
+                addView(view, index, params)
+            }
+        }
+    }
 
     init {
         orientation = VERTICAL
         connectivityGroup.orientation = VERTICAL
         connectivityGroup.setPadding(dp(6f), dp(6f), dp(6f), dp(6f))
-        addView(sectionLabel(R.string.qc_connectivity))
+        addView(connectivityLabel)
         addView(connectivityGroup, rowParams(LumaTokens.spaceXXS))
         addView(mediaCard, rowParams(LumaTokens.spaceSM))
-        addView(sectionLabel(R.string.qc_levels), rowParams(LumaTokens.spaceMD))
-        val levels = LinearLayout(context).apply { orientation = HORIZONTAL }
+        addView(levelsLabel, rowParams(LumaTokens.spaceMD))
+        val levels = levelsRow
         levels.addView(brightnessRow, LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         levels.addView(volumeRow, LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
             marginStart = dp(LumaTokens.spaceXS)
@@ -179,7 +214,7 @@ class QuickControlsView(
             setOnClickListener { host.onOpenDisplaySettings() }
         }
         addView(displayButton)
-        addView(sectionLabel(R.string.qc_system_controls), rowParams(LumaTokens.spaceMD))
+        addView(systemLabel, rowParams(LumaTokens.spaceMD))
         addView(tileGrid, rowParams(LumaTokens.spaceXXS))
     }
 
@@ -199,14 +234,14 @@ class QuickControlsView(
     /** Rebuilds tiles and re-applies the material. Called on open and on theme change. */
     fun rebuild(state: QuickControlsSnapshot, torchCapable: Boolean) {
         snapshot = state
-        buildTiles(QuickControlsPolicy.tilesFor(state, torchCapable))
+        buildTiles(orderedTiles(state, torchCapable))
         applyMaterial()
         bind(state)
     }
 
     /** Rebuild only when the device's available controls or column count change. */
     fun update(state: QuickControlsSnapshot, torchCapable: Boolean) {
-        val ids = QuickControlsPolicy.tilesFor(state, torchCapable)
+        val ids = orderedTiles(state, torchCapable)
         val columns = QuickControlsPolicy.tileColumnsFor(host.availableWidthDp()).coerceAtLeast(1)
         if (ids != renderedTiles || columns != renderedColumns) rebuild(state, torchCapable)
         else bind(state)
@@ -256,7 +291,8 @@ class QuickControlsView(
         connectivityGroup.removeAllViews()
         tileGrid.removeAllViews()
         // Two compact rows give all four radios equal space, even on phones.
-        ids.take(4).chunked(2).forEachIndexed { rowIndex, group ->
+        val primaryRadios = listOf(TileId.WIFI, TileId.MOBILE_DATA, TileId.BLUETOOTH, TileId.AIRPLANE)
+        ids.filter { it in primaryRadios }.chunked(2).forEachIndexed { rowIndex, group ->
             val radioRow = LinearLayout(context).apply { orientation = HORIZONTAL }
             connectivityGroup.addView(radioRow, LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
@@ -273,7 +309,7 @@ class QuickControlsView(
             orientation = HORIZONTAL
             visibility = if (connectivityExpanded) View.VISIBLE else View.GONE
         }
-        ids.drop(4).take(1).forEach { id ->
+        ids.filter { it == TileId.HOTSPOT }.forEach { id ->
             val tile = TileView(context, host, id, compact = true)
             tiles[id] = tile
             extra.addView(tile, LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
@@ -302,7 +338,7 @@ class QuickControlsView(
         }
         connectivityExpand = expand
         connectivityGroup.addView(expand, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        val remaining = ids.drop(5)
+        val remaining = ids.filter { it !in primaryRadios && it != TileId.HOTSPOT }
         var row: LinearLayout? = null
         remaining.forEachIndexed { index, id ->
             if (index % columns == 0) {
@@ -382,8 +418,9 @@ class QuickControlsView(
         val palette = host.glassPalette()
         val colors = palette[GlassRole.SECONDARY].rest
         mediaCard.removeAllViews()
+        mediaCard.contentDescription = null // No stale track title after access revocation/session removal.
 
-        val media = state.media
+        val media = state.media.takeIf { host.mediaAccessGranted() }
         if (media == null) {
             val accessGranted = host.mediaAccessGranted()
             val message = TextView(context).apply {
@@ -493,6 +530,20 @@ class QuickControlsView(
         mediaCard.contentDescription = context.getString(
             R.string.qc_media_description, media.title.orEmpty(), media.artist.orEmpty()
         )
+        mediaCard.addView(TextView(context).apply {
+            setText(when (media.remotePlayback) {
+                true -> R.string.qc_output_remote
+                false -> R.string.qc_output_local
+                null -> R.string.qc_output_unknown
+            })
+            setTextColor(colors.muted)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, LumaTokens.typeCaptionSp)
+            typeface = Typefaces.label(theme.typography)
+            minHeight = dp(LumaTokens.minTouchTarget)
+            gravity = Gravity.CENTER_VERTICAL
+            isClickable = true; isFocusable = true
+            setOnClickListener { host.onOpenAudioOutput() }
+        }, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         if (MediaProgress.position(media, SystemClock.elapsedRealtime()) == null) return
         val details = TextView(context).apply {
             setText(if (mediaExpanded) R.string.qc_media_collapse else R.string.qc_media_expand)
@@ -571,6 +622,8 @@ class QuickControlsView(
         progressUpdate?.let { removeCallbacks(it) }
         progressUpdate = null
     }
+
+    fun onShadeClosed() { stopProgressUpdates(); seeking = false }
 
     override fun onDetachedFromWindow() {
         stopProgressUpdates()

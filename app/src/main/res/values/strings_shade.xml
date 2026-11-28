@@ -74,7 +74,7 @@
     <string name="qc_route_mobile_data">Mobile data is switched from Android\'s connectivity panel.</string>
     <string name="qc_route_bluetooth">Bluetooth is switched from Android\'s Bluetooth settings.</string>
     <string name="qc_route_airplane">Airplane mode is switched from Android\'s airplane mode settings.</string>
-    <string name="qc_route_hotspot">The hotspot is switched from Android\'s connectivity panel.</string>
+    <string name="qc_route_hotspot">Hotspot and tethering are managed in Android\'s wireless settings.</string>
     <string name="qc_route_cast">Casting is started from Android\'s cast settings.</string>
 
     <!-- Grants -->
@@ -96,7 +96,7 @@
     <string name="qc_sound_mode_normal">Sound</string>
     <string name="qc_sound_mode_vibrate">Vibrate</string>
     <string name="qc_sound_mode_silent">Silent</string>
-    <string name="qc_display_settings">Screen timeout and appearance · Open display settings</string>
+    <string name="qc_display_settings">Adaptive brightness, timeout and appearance · Android display settings</string>
     <string name="qc_wifi_connected">Wi-Fi connection active</string>
     <string name="qc_mobile_connected">Cellular connection active</string>
     <string name="qc_grant_write_title">Modify system settings</string>

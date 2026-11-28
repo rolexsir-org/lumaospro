@@ -22,6 +22,9 @@ class MusicWidgetProvider : AppWidgetProvider() {
 
     override fun onRestored(context: Context, oldWidgetIds: IntArray, newWidgetIds: IntArray) {
         BuiltinWidgetSettings.restore(context, oldWidgetIds, newWidgetIds)
+        for (id in newWidgetIds) AppWidgetManager.getInstance(context).updateAppWidgetOptions(id, android.os.Bundle().apply {
+            putBoolean(AppWidgetManager.OPTION_APPWIDGET_RESTORE_COMPLETED, true)
+        })
         MusicBridge.refresh(context)
     }
 

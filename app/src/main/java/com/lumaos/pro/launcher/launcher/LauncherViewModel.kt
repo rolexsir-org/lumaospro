@@ -93,6 +93,12 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private val hiddenKeys: StateFlow<Set<ComponentKey>> =
         core.vault.hiddenAppsRevision.map { readHiddenKeys() }
             .stateIn(viewModelScope, SharingStarted.Eagerly, readHiddenKeys())
+    /** Reuse the Vault's existing concealment observer; never expose a hidden pin in the shade. */
+    val shadeModeState = combine(prefs.shadeModeState, hiddenKeys, apps) { state, vaultHidden, installed ->
+        val installedKeys = installed.mapTo(HashSet()) { it.key }
+        state.copy(hidden = state.hidden + vaultHidden, pinned = state.pinned.filter { it in installedKeys })
+    }
+
     private val pinnedKeys: StateFlow<List<ComponentKey>> = activeContextProfile.flatMapLatest(prefs::pinnedApps)
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
@@ -776,35 +782,21 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    /**
-     * Removes widgets whose Android binding is gone (provider uninstalled or
-     * host id invalid) from every profile's saved layout. All other items and
-     * ordering are preserved. Returns the released widget ids so the activity
-     * can delete them from the AppWidgetHost exactly once.
-     */
-    suspend fun remapRestoredWidgetIds(mapping: Map<Int, Int>) {
-        if (mapping.isEmpty()) return
-        for (profile in ContextProfile.entries) {
-            val current = HomeLayoutCodec.decode(prefs.homeLayoutRaw(profile).first())
-            val remapped = HomeLayoutOps.remapWidgetIds(current, mapping)
-            if (remapped != current) {
-                prefs.setHomeLayoutRaw(profile, HomeLayoutCodec.encode(remapped))
-                if (profile == activeContextProfile.value) withContext(Dispatchers.Main) { _layout.value = remapped }
-            }
-        }
-    }
+    /** The same atomic restore transaction is used by the system broadcast receiver. */
+    suspend fun remapRestoredWidgetIds(mapping: Map<Int, Int>) = prefs.remapRestoredWidgetIds(mapping)
 
+    /** Legacy reconciliation helper; only call with an authoritative, successful host snapshot. */
     suspend fun reconcileWidgets(validIds: Set<Int>): Set<Int> {
         val removed = HashSet<Int>()
         for (profile in ContextProfile.entries) {
-            val current = HomeLayoutCodec.decode(prefs.homeLayoutRaw(profile).first())
+            val raw = prefs.homeLayoutRaw(profile).first()
+            if (!HomeLayoutCodec.canSafelyRewrite(raw)) continue
+            val current = HomeLayoutCodec.decode(raw)
             val invalid = HomeLayoutOps.invalidWidgetIds(current, validIds)
             if (invalid.isEmpty()) continue
-            removed += invalid
             val reconciled = HomeLayoutOps.reconcileWidgets(current, validIds)
-            prefs.setHomeLayoutRaw(profile, HomeLayoutCodec.encode(reconciled))
-            if (profile == activeContextProfile.value) {
-                withContext(Dispatchers.Main) { _layout.value = reconciled }
+            if (prefs.setHomeLayoutRawIfUnchanged(profile, raw, HomeLayoutCodec.encode(reconciled))) {
+                removed += invalid
             }
         }
         return removed

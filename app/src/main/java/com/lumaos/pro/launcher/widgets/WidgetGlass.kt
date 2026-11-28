@@ -14,7 +14,7 @@ import com.lumaos.pro.launcher.ui.theme.ResolvedTheme
 import com.lumaos.pro.launcher.ui.theme.ThemeColors
 
 /**
- * Pure-Kotlin Liquid Glass palette for `RemoteViews` AppWidgets (Battery & Music).
+ * Pure-Kotlin Liquid Glass palette for `RemoteViews` all bundled AppWidgets.
  *
  * Because Android AppWidgets can be placed on external launcher hosts over an
  * arbitrary bright or dark wallpaper without real-time `RenderEffect` blur, the
@@ -122,27 +122,43 @@ object WidgetGlassRenderer {
         val colors: ThemeColors,
         val isDark: Boolean,
         val radiusDp: Float,
-        val densityDpi: Int
+        val widthDp: Int,
+        val heightDp: Int,
+        val usesBlur: Boolean
     )
 
-    @Volatile
-    private var cached: Pair<CacheKey, Bitmap>? = null
+    // Multiple widgets/radii/sizes coexist. Bound retained software pixels (at most 8 × 512² × 4 bytes)
+    // without recycling bitmaps still referenced by a RemoteViews parcel.
+    private val cache = object : LinkedHashMap<CacheKey, Bitmap>(8, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<CacheKey, Bitmap>?) = size > 8
+    }
 
-    fun plateBitmap(context: Context, theme: ResolvedTheme, customRadiusDp: Float? = null): Bitmap {
-        val dm = context.resources.displayMetrics
+    @Synchronized
+    fun clearCache() { cache.clear() }
+
+    @Synchronized
+    fun plateBitmap(context: Context, theme: ResolvedTheme, customRadiusDp: Float? = null,
+                    options: android.os.Bundle? = null): Bitmap {
         val radiusDp = customRadiusDp ?: theme.radius(RadiusRole.LARGE)
-        val key = CacheKey(theme.colors, theme.isDark, radiusDp, dm.densityDpi)
-        cached?.takeIf { it.first == key && !it.second.isRecycled }?.let { return it.second }
+        val requestedWidth = options?.getInt(android.appwidget.AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 320)
+            ?.takeIf { it > 0 } ?: 320
+        val requestedHeight = options?.getInt(android.appwidget.AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 180)
+            ?.takeIf { it > 0 } ?: 180
+        // Rasterize at a bounded resolution while retaining the actual aspect ratio.
+        val scale = minOf(1f, 512f / maxOf(requestedWidth, requestedHeight))
+        val width = (requestedWidth * scale).toInt().coerceAtLeast(1)
+        val height = (requestedHeight * scale).toInt().coerceAtLeast(1)
+        val key = CacheKey(theme.colors, theme.isDark, radiusDp, requestedWidth, requestedHeight, theme.usesBlur)
+        cache[key]?.takeUnless { it.isRecycled }?.let { return it }
 
         val palette = WidgetGlassPalette.fromTheme(theme)
-        val width = 320
-        val height = 180
         // RemoteViews stretches this plate to the host's widget bounds. Keep the
         // actual theme geometry: Monolith must remain architectural, not a pill.
-        val radius = radiusDp.coerceIn(2f, 38f)
-        val stroke = 1f
+        val radius = (radiusDp.coerceIn(2f, 38f) * scale).coerceAtMost(minOf(width, height) / 2f)
+        val stroke = scale.coerceAtLeast(0.25f)
 
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        bitmap.density = Bitmap.DENSITY_NONE
         val canvas = Canvas(bitmap)
         val rect = RectF(stroke, stroke, width - stroke, height - stroke)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -165,7 +181,7 @@ object WidgetGlassRenderer {
             if (theme.usesBlur) palette.specular else palette.edgeTop, palette.edgeBottom, Shader.TileMode.CLAMP)
         canvas.drawRoundRect(rect, radius, radius, paint)
 
-        cached = key to bitmap
+        cache[key] = bitmap
         return bitmap
     }
 }

@@ -76,10 +76,11 @@ def main():
             expected = {'digital': 'TextClock', 'analog': 'AnalogClock'}.get(layout, 'TextView')
             assert f'E: {expected} ' in layout_xml, f'{full}: missing native {expected}'
             print(f'OK {full}: receiver, provider XML, RemoteViews layout and DEX')
-        for name in ('widgets.builtin.WidgetSettingsActivity', 'widgets.builtin.WeatherRefreshJob'):
+        for name in ('widgets.builtin.WidgetSettingsActivity', 'widgets.builtin.WeatherRefreshJob',
+                     'widgets.WidgetHostRestoreReceiver'):
             assert f'{PACKAGE}.{name}' in classes and (name in manifest), f'{name}: missing component or DEX class'
         assert f'{PACKAGE}.widgets.WidgetHostController' in classes
-    print('Verified 8 native providers, widget host, configuration activity and weather job.')
+    print('Verified 8 native providers, widget host/restore receiver, configuration activity and weather job.')
 
 
 if __name__ == '__main__':

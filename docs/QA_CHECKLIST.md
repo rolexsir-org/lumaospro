@@ -1,6 +1,8 @@
 # LumaOS Pro 1.7.0 — Design System QA Checklist
 
-Current source identity: **1.7.0 / `versionCode` 170**. Historical PASS results below are not a new release sign-off. The widget audit tracks the earlier debug build and outstanding device checks.
+Current source identity: **1.7.0 / `versionCode` 170** (retained from `main`). Historical PASS results below are not a new release sign-off. The [widget implementation audit](WIDGET_SYSTEM_AUDIT.md) was rechecked on 2026-11-27: implementation fixes and regression tests were added, but test/lint/build are blocked by toolchain provisioning, APK inspection is blocked, and all device checks remain pending. Licensed production Weather transport and safe automatic orphan reconciliation remain release gates.
+
+The merged branch retains `main`'s Control Centre refinements and test-stability fixes. Earlier upstream APK reports are preserved as historical records in the widget audit; they do not verify the combined source.
 
 This checklist separates **what has been verified in this workspace** from **what
 must be verified on a device or in a real build**. Nothing in the "device" section
@@ -253,6 +255,17 @@ While editing:
       session (watch the first and last frame).
 
 ### D7. Widgets
+All checks below are **pending**, not historical passes. See `WIDGET_SYSTEM_AUDIT.md` for per-widget sources, defects, changes, limitations and actual command results.
+
+- [ ] Build and run the new widget data/render/restore regression tests; run lint, assembleDebug and the actual APK verifier. Source XML parsing is not APK verification.
+- [ ] Discover and add all eight bundled providers in the actual picker; also bind/configure a third-party provider.
+- [ ] Exercise the protected host-restore broadcast with Luma's host ID; verify base/profile IDs, geometry and configuration survive without accepting mappings through the exported HOME activity.
+- [ ] Implement and validate restore-safe automatic orphan/startup reconciliation; do not interpret a failed host lookup as an empty host.
+- [ ] Test all-day/NULL-status Calendar events and grant/deny/permanent-denial/revoke paths with real Calendar Provider updates.
+- [ ] Test Weather freshness against the source/model timestamp, stale/offline/error/no-cache states, retry/recovery and removal of the last configured location. Confirm release builds do not call the unlicensed public endpoint; approve and test a licensed production transport before release.
+- [ ] Test actual media sessions/player changes and permission revocation. Old artwork must not retain a previous player's click target, and inactive/unknown-duration sessions must stop a previously running widget Chronometer.
+- [ ] Test genuine charger transitions, storage allocation/deletion on subsequent refresh, Usage Access revocation and midnight rollover. API 26–27 must show clipped observed app foreground time, not a whole daily bucket or invented screen-on total.
+- [ ] Test 1.0/1.3/2.0 font scales, TalkBack, light/dark/custom theme changes and minimum/expanded sizes. Check AnalogClock's fixed dual-tone hands/dial explicitly on light surfaces.
 - [ ] Every hosted widget sits inside the themed frame with matching radius.
 - [ ] Widget content is not recoloured.
 - [ ] An unavailable widget shows the themed message, not a crash or blank frame.
@@ -454,3 +467,20 @@ A release candidate is acceptable only when:
    Android version and observed behaviour.
 4. No claim of "verified" appears in README or store listing for an item that is
    still unchecked above.
+
+
+## F. Adaptive Control Centre (all runtime gates pending)
+
+See `CONTROL_CENTRE_AUDIT.md` for architecture, implemented behavior, test files and build blockers.
+
+- [ ] Full unit/Robolectric suite, lint, debug and release builds complete successfully (current attempts stop before Gradle during JDK bootstrap).
+- [ ] All Work/Study/Personal/Sleep transitions live-update one shade layout; essential controls appear exactly once.
+- [ ] Manual/scheduled selection, process recreation, reboot and clock changes restore actual policy without invented session starts.
+- [ ] Work/Study start/end and emergency pause/resume honor current-profile checks, configured duration, safety apps and exact expiry; other contexts never enable Focus.
+- [ ] Existing pinned apps never reveal Vault/context-hidden apps, disappear on uninstall, and revalidate restrictions at launch.
+- [ ] Per-context priority apps persist/clear/restore; calls, alarms and ongoing notifications remain prominent; ordinary notifications are not muted or dismissed. Verify grouping and the bounded 24-card presentation.
+- [ ] Denied/revoked access removes stale controls/media, displays honest state and routes to Android; all four streams and DND exceptions/automation ownership survive.
+- [ ] Adaptive brightness, timeout/appearance, hotspot/wireless, output/volume and alarms/timers reach genuine supported Android destinations or explain failure on stock/OEM devices.
+- [ ] Real media apps exercise toggle-only pause, capability checks, art, progress, seek/session handoff, output fallback and revoked access.
+- [ ] Close/onStop/shutdown/recreation leave no mode collectors, session callbacks, progress callbacks or visible-session timers running.
+- [ ] Gestures, keyboard/replies, large font, RTL, narrow/wide layouts, reduced motion, glass theme identity and TalkBack are physically checked.

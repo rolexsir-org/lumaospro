@@ -62,4 +62,14 @@ class ContextBackupTest {
         assertTrue("device-local photo ids stay excluded", "context_wallpaper_study" !in decoded.values)
         assertTrue("system wallpaper ids stay excluded", "context_wallpaper_sysid_work" !in decoded.values)
     }
+    @Test fun `shade priority round trips but device session clocks never do`() {
+        val values = mapOf<String, Any>(
+            "shade_priority_work" to "0:chosen.app/chosen.app.Main",
+            "context_active_since" to 123L,
+            "focus_session_since_work" to 456L
+        )
+        val decoded = BackupCodec.decode(BackupCodec.encode(values, "test", 0L))
+        assertEquals(mapOf("shade_priority_work" to "0:chosen.app/chosen.app.Main"), decoded.values)
+    }
+
 }

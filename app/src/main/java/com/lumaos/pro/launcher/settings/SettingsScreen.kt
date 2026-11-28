@@ -899,6 +899,8 @@ private fun ContextSection(
     val unlockMinutes by viewModel.prefs.focusUnlockMinutes().collectAsState(5)
     var appsDialog by remember { mutableStateOf(false) }
     var focusDialog by remember { mutableStateOf(false) }
+    var priorityDialog by remember(target) { mutableStateOf(false) }
+    val priorityApps by viewModel.prefs.shadePriorityApps(target).collectAsState(emptySet())
     val alertsEnabled by viewModel.prefs.contextNotificationsEnabled.collectAsState(false)
     val alertProfiles by viewModel.prefs.contextNotificationProfiles.collectAsState(emptySet())
     val dndProfiles by viewModel.prefs.contextDndProfiles.collectAsState(emptySet())
@@ -1074,6 +1076,12 @@ private fun ContextSection(
             )
         }
         CleanDivider()
+        CleanRow(
+            title = stringResource(R.string.shade_priority_settings),
+            subtitle = stringResource(R.string.shade_priority_explanation),
+            onClick = { viewModel.refreshInstalledApps(); priorityDialog = true }
+        )
+        CleanDivider()
         CompactSwitchRow(title = "Context alerts", subtitle = "Notify when entering ${target.title}", checked = target in alertProfiles, onCheckedChange = { scope.launch { viewModel.prefs.setContextNotificationEnabled(target, it) } })
         CompactSwitchRow(title = "Do Not Disturb in ${target.title}", checked = target in dndProfiles, onCheckedChange = {
             scope.launch { viewModel.prefs.setContextDndEnabled(target, it) }
@@ -1103,6 +1111,19 @@ private fun ContextSection(
             onPrimary = { viewModel.showAllApps(target) },
             onSuggest = { viewModel.applyVisibilitySuggestions(target) },
             onDismiss = { appsDialog = false }
+        )
+    }
+    if (priorityDialog) {
+        ContextAppPickerDialog(
+            title = stringResource(R.string.shade_priority_settings),
+            subtitle = stringResource(R.string.shade_priority_explanation),
+            apps = installedApps,
+            checked = { key -> priorityApps.any { it.packageName == key.packageName } },
+            onToggle = { key, enabled -> scope.launch { viewModel.prefs.setShadePriorityApp(target, key, enabled) } },
+            primaryLabel = stringResource(R.string.shade_clear_all),
+            onPrimary = { scope.launch { viewModel.prefs.clearShadePriorityApps(target) } },
+            onSuggest = null,
+            onDismiss = { priorityDialog = false }
         )
     }
     if (focusDialog) {
@@ -1140,7 +1161,7 @@ private fun ContextAppPickerDialog(
     onToggle: (ComponentKey, Boolean) -> Unit,
     primaryLabel: String,
     onPrimary: () -> Unit,
-    onSuggest: () -> Unit,
+    onSuggest: (() -> Unit)?,
     onDismiss: () -> Unit
 ) {
     var query by remember { mutableStateOf("") }
@@ -1181,7 +1202,7 @@ private fun ContextAppPickerDialog(
                 Spacer(Modifier.height(8.dp))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     CompactPill(label = primaryLabel, onClick = onPrimary, modifier = Modifier.weight(1f))
-                    CompactPill(label = "Use suggestions", onClick = onSuggest, modifier = Modifier.weight(1f))
+                    if (onSuggest != null) CompactPill(label = "Use suggestions", onClick = onSuggest, modifier = Modifier.weight(1f))
                 }
                 Spacer(Modifier.height(8.dp))
                 if (apps.isEmpty()) {

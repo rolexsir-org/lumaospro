@@ -181,6 +181,8 @@ class DeviceControls(private val context: Context) {
         powerSettingsAvailable = isResolvable(powerSaveIntent()),
         locationSettingsAvailable = isResolvable(locationIntent()),
         canWriteSystemSettings = canWriteSystemSettings(),
+        nextAlarmAtMillis = runCatching { appContext.getSystemService(android.app.AlarmManager::class.java)
+            ?.nextAlarmClock?.triggerTime }.getOrNull(),
         hasNotificationPolicyAccess = hasNotificationPolicyAccess()
     )
 
@@ -391,11 +393,16 @@ class DeviceControls(private val context: Context) {
         val switched = runCatching {
             Settings.System.putInt(resolver, Settings.System.SCREEN_BRIGHTNESS_MODE, 0)
         }.getOrDefault(false)
+        if (!switched) {
+            LumaLog.w("Brightness mode could not be set to manual")
+            return false
+        }
         val written = runCatching {
-            Settings.System.putInt(resolver, Settings.System.SCREEN_BRIGHTNESS, level)
+            Settings.System.putInt(resolver, Settings.System.SCREEN_BRIGHTNESS, level) &&
+                Settings.System.getInt(resolver, Settings.System.SCREEN_BRIGHTNESS, -1) == level &&
+                Settings.System.getInt(resolver, Settings.System.SCREEN_BRIGHTNESS_MODE, -1) == 0
         }.getOrDefault(false)
         if (!written) LumaLog.w("System brightness could not be written")
-        if (!switched) LumaLog.w("Brightness mode could not be set to manual")
         return written
     }
 
@@ -411,7 +418,10 @@ class DeviceControls(private val context: Context) {
         val state = volumeState(stream)
         if (state.capability != Capability.DIRECT) return false
         val level = QuickControlsPolicy.sliderToLevel(fraction, state.min, state.max, allowZero = true)
-        return runCatching { manager.setStreamVolume(platformStream(stream), level, 0); true }
+        return runCatching {
+            manager.setStreamVolume(platformStream(stream), level, 0)
+            manager.getStreamVolume(platformStream(stream)) == level
+        }
             .getOrElse {
                 // In particular, Android can reject changes affecting DND.
                 LumaLog.w("Audio stream volume could not be set")
@@ -452,7 +462,9 @@ class DeviceControls(private val context: Context) {
         if (!canWriteSystemSettings()) return false
         val resolver = appContext.contentResolver
         return runCatching {
-            Settings.System.putInt(resolver, Settings.System.ACCELEROMETER_ROTATION, if (lock) 0 else 1)
+            val target = if (lock) 0 else 1
+            Settings.System.putInt(resolver, Settings.System.ACCELEROMETER_ROTATION, target) &&
+                Settings.System.getInt(resolver, Settings.System.ACCELEROMETER_ROTATION, -1) == target
         }.getOrElse {
             LumaLog.w("Rotation lock could not be written")
             false
@@ -466,7 +478,7 @@ class DeviceControls(private val context: Context) {
     fun applyFocusFilter(filter: Int): Int? {
         val manager = notificationManager ?: return null
         if (!hasNotificationPolicyAccess()) return null
-        val before = runCatching { manager.currentInterruptionFilter }.getOrNull() ?: return null
+        if (runCatching { manager.currentInterruptionFilter }.getOrNull() == null) return null
         val ok = runCatching { manager.setInterruptionFilter(filter); true }
             .getOrElse {
                 LumaLog.w("Interruption filter could not be changed")
@@ -474,7 +486,7 @@ class DeviceControls(private val context: Context) {
             }
         if (!ok) return null
         // Some OEM builds accept the call and ignore it; re-read to be sure.
-        return runCatching { manager.currentInterruptionFilter }.getOrNull()?.takeIf { it != before || it == filter }
+        return runCatching { manager.currentInterruptionFilter }.getOrNull()?.takeIf { it == filter }
     }
 
     fun currentInterruptionFilter(): Int =
@@ -492,7 +504,7 @@ class DeviceControls(private val context: Context) {
         TileId.MOBILE_DATA -> openRoute(mobileDataIntent(), R.string.qc_route_mobile_data)
         TileId.BLUETOOTH -> openRoute(bluetoothIntent(), R.string.qc_route_bluetooth)
         TileId.AIRPLANE -> openRoute(airplaneIntent(), R.string.qc_route_airplane)
-        TileId.HOTSPOT -> openRoute(hotspotIntent(), R.string.qc_route_hotspot)
+        TileId.HOTSPOT -> openRoute(hotspotIntent(), R.string.qc_no_system_page)
         TileId.TORCH -> toggleTorch()
         TileId.ROTATION_LOCK -> toggleRotationLock()
         TileId.FOCUS -> toggleFocus()
@@ -580,11 +592,9 @@ class DeviceControls(private val context: Context) {
         Intent(Settings.ACTION_WIRELESS_SETTINGS)
     }
 
-    fun hotspotIntent(): Intent? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-        panelIntent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY)
-    } else {
-        Intent(Settings.ACTION_WIRELESS_SETTINGS)
-    }
+    // The internet panel does not expose tethering on stock Android. Use the
+    // public wireless settings entry rather than promising a hotspot switch.
+    fun hotspotIntent(): Intent = Intent(Settings.ACTION_WIRELESS_SETTINGS)
 
     fun bluetoothIntent(): Intent? = Intent(Settings.ACTION_BLUETOOTH_SETTINGS)
 
@@ -684,6 +694,9 @@ class DeviceControls(private val context: Context) {
         if (observing) return
         observing = true
         val filter = IntentFilter().apply {
+            addAction(android.app.AlarmManager.ACTION_NEXT_ALARM_CLOCK_CHANGED)
+            addAction(Intent.ACTION_TIME_CHANGED)
+            addAction(Intent.ACTION_TIMEZONE_CHANGED)
             addAction(Intent.ACTION_BATTERY_CHANGED)
             addAction(WifiManager.WIFI_STATE_CHANGED_ACTION)
             @Suppress("DEPRECATION")
@@ -691,6 +704,7 @@ class DeviceControls(private val context: Context) {
             addAction(BluetoothAdapter.ACTION_STATE_CHANGED)
             addAction(AudioManager.RINGER_MODE_CHANGED_ACTION)
             addAction(NotificationManager.ACTION_INTERRUPTION_FILTER_CHANGED)
+            addAction(NotificationManager.ACTION_NOTIFICATION_POLICY_ACCESS_GRANTED_CHANGED)
             addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
             addAction(LocationManager.MODE_CHANGED_ACTION)
             addAction(NfcAdapter.ACTION_ADAPTER_STATE_CHANGED)

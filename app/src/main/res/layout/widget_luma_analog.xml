@@ -8,9 +8,9 @@
         android:layout_gravity="start|center_vertical" android:layout_marginStart="6dp"
         android:scaleType="fitXY" android:importantForAccessibility="no" android:src="@drawable/widget_accent_tick" />
     <LinearLayout android:layout_width="match_parent" android:layout_height="match_parent"
-        android:gravity="center" android:paddingStart="14dp" android:paddingEnd="14dp"
+        android:gravity="center" android:paddingStart="16dp" android:paddingEnd="16dp"
         android:paddingTop="4dp" android:paddingBottom="4dp" android:orientation="vertical">
-        <AnalogClock android:layout_width="match_parent" android:layout_height="0dp"
+        <AnalogClock android:id="@+id/builtin_widget_analog" android:layout_width="match_parent" android:layout_height="0dp"
             android:layout_weight="1" android:contentDescription="@string/widget_analog_clock"
             android:dial="@drawable/widget_clock_dial" android:hand_hour="@drawable/widget_clock_hour"
             android:hand_minute="@drawable/widget_clock_minute" />

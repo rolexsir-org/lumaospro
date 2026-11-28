@@ -22,8 +22,11 @@ import com.lumaos.pro.launcher.context.FocusAccessConsentRecord
 import com.lumaos.pro.launcher.context.FocusEnforcement
 import com.lumaos.pro.launcher.context.ManualOverride
 import com.lumaos.pro.launcher.context.ProfileSchedule
+import com.lumaos.pro.launcher.controls.ShadeModeState
 import com.lumaos.pro.launcher.core.model.ComponentKey
 import com.lumaos.pro.launcher.intelligence.ProfileId
+import com.lumaos.pro.launcher.launcher.model.HomeLayoutCodec
+import com.lumaos.pro.launcher.launcher.model.HomeLayoutOps
 import com.lumaos.pro.launcher.launcher.model.GestureAction
 import com.lumaos.pro.launcher.ui.ThemeMode
 import com.lumaos.pro.launcher.ui.theme.Backdrop
@@ -556,6 +559,11 @@ class LumaPrefs(private val dataStore: DataStore<Preferences>) {
      */
     suspend fun restoreFromBackup(values: Map<String, Any>, isRestorable: (String) -> Boolean) {
         dataStore.edit { p ->
+            // Restoring a policy is not evidence of a running session on this device.
+            p.remove(longPreferencesKey("context_active_since"))
+            ContextProfile.entries.forEach { profile ->
+                p.remove(longPreferencesKey("focus_session_since_${profile.name.lowercase()}"))
+            }
             for (key in p.asMap().keys.toList()) {
                 if (!isRestorable(key.name) || key.name in values) continue
                 // A private photo selection is device-local and intentionally excluded
@@ -635,6 +643,24 @@ class LumaPrefs(private val dataStore: DataStore<Preferences>) {
         return known.map { stored[it] } + extra
     }
 
+    /** Restore all stored layouts atomically, preserving unknown/corrupt records byte-for-byte. */
+    suspend fun remapRestoredWidgetIds(mapping: Map<Int, Int>) {
+        if (mapping.isEmpty() || mapping.any { it.key <= 0 || it.value <= 0 }) return
+        dataStore.edit { values ->
+            val keys = listOf(Keys.HOME_LAYOUT) + ContextProfile.entries.map(::profileLayoutKey)
+            for (key in keys) {
+                val raw = values[key] ?: continue
+                if (!HomeLayoutCodec.canSafelyRewrite(raw)) {
+                    LumaLog.w("Widget restore skipped: a saved layout needs recovery")
+                    continue
+                }
+                val current = HomeLayoutCodec.decode(raw)
+                val restored = HomeLayoutOps.remapWidgetIds(current, mapping)
+                if (restored != current) values[key] = HomeLayoutCodec.encode(restored)
+            }
+        }
+    }
+
     /**
      * Compare the effective layout inside the same transaction that writes it.
      * A null profile addresses the legacy/base layout; a profile compares its
@@ -657,8 +683,13 @@ class LumaPrefs(private val dataStore: DataStore<Preferences>) {
         read(Keys.ACTIVE_CONTEXT_PROFILE) { ContextProfile.PERSONAL.name }
             .map { ContextProfile.parse(it) ?: ContextProfile.PERSONAL }
 
-    suspend fun setActiveContextProfile(profile: ContextProfile) =
-        write(Keys.ACTIVE_CONTEXT_PROFILE, profile.name)
+    suspend fun setActiveContextProfile(profile: ContextProfile) {
+        dataStore.edit { values ->
+            val previous = ContextProfile.parse(values[Keys.ACTIVE_CONTEXT_PROFILE])
+            if (previous != profile) values[longPreferencesKey("context_active_since")] = System.currentTimeMillis()
+            values[Keys.ACTIVE_CONTEXT_PROFILE] = profile.name
+        }
+    }
 
     /** Notifications here mean LumaOS Pro's opt-in context-change alerts, not control of other apps. */
     val contextNotificationsEnabled: Flow<Boolean> = read(Keys.CONTEXT_NOTIFICATIONS_ENABLED) { false }
@@ -807,8 +838,92 @@ class LumaPrefs(private val dataStore: DataStore<Preferences>) {
 
     /** Whether [profile] runs Focus Protection while active (Work and Study only). */
     fun focusEnabled(profile: ContextProfile): Flow<Boolean> = read(focusEnabledKey(profile)) { false }
-    suspend fun setFocusEnabled(profile: ContextProfile, enabled: Boolean) =
-        write(focusEnabledKey(profile), enabled)
+    suspend fun setFocusEnabled(profile: ContextProfile, enabled: Boolean) {
+        dataStore.edit { values -> writeFocusEnabled(values, profile, enabled) }
+    }
+
+    private fun writeFocusEnabled(values: MutablePreferences, profile: ContextProfile, enabled: Boolean) {
+        val key = focusEnabledKey(profile)
+        val since = longPreferencesKey("focus_session_since_${profile.name.lowercase()}")
+        if (enabled && values[key] != true) values[since] = System.currentTimeMillis()
+        if (!enabled) values.remove(since)
+        values[key] = enabled
+    }
+
+    /** Compare-and-set protects an open shade's action from a concurrent mode/settings change. */
+    suspend fun setShadeFocusEnabled(profile: ContextProfile, expected: Boolean, enabled: Boolean): Boolean {
+        var applied = false
+        dataStore.edit { values ->
+            val active = ContextProfile.parse(values[Keys.ACTIVE_CONTEXT_PROFILE]) ?: ContextProfile.PERSONAL
+            if (active == profile && profile in com.lumaos.pro.launcher.context.ContextEngine.FOCUS_PROFILES &&
+                (values[focusEnabledKey(profile)] ?: false) == expected) {
+                writeFocusEnabled(values, profile, enabled)
+                values.remove(Keys.FOCUS_UNLOCK_PROFILE)
+                values.remove(Keys.FOCUS_UNLOCK_UNTIL)
+                applied = true
+            }
+        }
+        return applied
+    }
+
+    suspend fun setShadeFocusPause(profile: ContextProfile, expectedUnlockUntil: Long, pause: Boolean): Boolean {
+        var applied = false
+        dataStore.edit { values ->
+            val active = ContextProfile.parse(values[Keys.ACTIVE_CONTEXT_PROFILE]) ?: ContextProfile.PERSONAL
+            if (active == profile && profile in com.lumaos.pro.launcher.context.ContextEngine.FOCUS_PROFILES &&
+                values[focusEnabledKey(profile)] == true &&
+                (values[Keys.FOCUS_UNLOCK_UNTIL] ?: 0L) == expectedUnlockUntil) {
+                if (pause) {
+                    values[Keys.FOCUS_UNLOCK_PROFILE] = profile.name
+                    values[Keys.FOCUS_UNLOCK_UNTIL] = System.currentTimeMillis() +
+                        (values[Keys.FOCUS_UNLOCK_MINUTES] ?: 5).coerceIn(1, 60) * 60_000L
+                } else {
+                    values.remove(Keys.FOCUS_UNLOCK_PROFILE)
+                    values.remove(Keys.FOCUS_UNLOCK_UNTIL)
+                }
+                applied = true
+            }
+        }
+        return applied
+    }
+
+    private fun shadePriorityKey(profile: ContextProfile) = stringPreferencesKey("shade_priority_${profile.name.lowercase()}")
+
+    fun shadePriorityApps(profile: ContextProfile): Flow<Set<ComponentKey>> =
+        readNullable(shadePriorityKey(profile)).map { ComponentKeySetCodec.decode(it) }
+
+    suspend fun setShadePriorityApp(profile: ContextProfile, key: ComponentKey, enabled: Boolean) {
+        dataStore.edit { values ->
+            val priority = ComponentKeySetCodec.decode(values[shadePriorityKey(profile)]).toMutableSet()
+            // Notification identity is a package, not an individual launch activity.
+            priority.removeAll { it.packageName == key.packageName }
+            if (enabled) priority.add(key)
+            values[shadePriorityKey(profile)] = ComponentKeySetCodec.encode(priority)
+        }
+    }
+
+    suspend fun clearShadePriorityApps(profile: ContextProfile) = write(shadePriorityKey(profile), "")
+
+    /** Atomic source projection: a new profile can never borrow the old profile's restrictions/pins. */
+    val shadeModeState: Flow<ShadeModeState> = dataStore.data.map { values ->
+        val profile = ContextProfile.parse(values[Keys.ACTIVE_CONTEXT_PROFILE]) ?: ContextProfile.PERSONAL
+        ShadeModeState(
+            profile = profile,
+            profileSince = values[longPreferencesKey("context_active_since")]
+                .takeIf { ContextProfile.parse(values[Keys.ACTIVE_CONTEXT_PROFILE]) != null },
+            focusEnabled = values[focusEnabledKey(profile)] ?: false,
+            focusSince = values[longPreferencesKey("focus_session_since_${profile.name.lowercase()}")],
+            unlockProfile = ContextProfile.parse(values[Keys.FOCUS_UNLOCK_PROFILE]),
+            unlockUntil = values[Keys.FOCUS_UNLOCK_UNTIL] ?: 0L,
+            unlockMinutes = (values[Keys.FOCUS_UNLOCK_MINUTES] ?: 5).coerceIn(1, 60),
+            manualUntil = values[Keys.CONTEXT_MANUAL_UNTIL].takeIf { values[Keys.CONTEXT_MANUAL_PROFILE] == profile.name },
+            dndRequested = profile.name in values[Keys.CONTEXT_DND_PROFILES].orEmpty().split(','),
+            pinned = values[pinnedAppsKey(profile)].orEmpty().split('|').mapNotNull { ComponentKey.parse(it) }.distinct(),
+            hidden = ComponentKeySetCodec.decode(values[drawerHiddenKey(profile)]),
+            restricted = ComponentKeySetCodec.decode(values[focusRestrictedKey(profile)]),
+            notificationPriority = ComponentKeySetCodec.decode(values[shadePriorityKey(profile)]).mapTo(HashSet()) { it.packageName }
+        )
+    }
 
     /** Apps intercepted by the restriction screen while [profile]'s focus session runs. */
     fun focusRestricted(profile: ContextProfile): Flow<Set<ComponentKey>> =

@@ -305,7 +305,9 @@ object NotificationHub {
         val effectiveAccess: NotificationAccessState
         val awaiting: Set<String>
         synchronized(entries) {
-            cards = NotificationPolicy.visibleCards(entries.values.map { it.raw })
+            // Retain the bounded candidate set: the shade applies its current
+            // context priorities BEFORE the existing 24-card presentation cap.
+            cards = NotificationPolicy.visibleCards(entries.values.map { it.raw }, limit = MAX_ENTRIES)
             effectiveAccess = access ?: if (listenerConnected) {
                 NotificationAccessState.GRANTED
             } else {
