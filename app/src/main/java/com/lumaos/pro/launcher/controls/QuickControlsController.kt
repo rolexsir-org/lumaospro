@@ -79,10 +79,18 @@ class QuickControlsController(context: Context) {
                 val notification = devices.volumeState(AudioStream.NOTIFICATION)
                 val alarm = devices.volumeState(AudioStream.ALARM)
                 val mode = devices.ringerMode()
+                val writeAccess = devices.canWriteSystemSettings()
+                val policyAccess = devices.hasNotificationPolicyAccess()
+                val mediaAccess = media.hasAccess()
                 main.post {
                     if (running && stamp == generation) {
-                        _state.value = _state.value.copy(volume = volume, ringVolume = ring,
-                            notificationVolume = notification, alarmVolume = alarm, ringerMode = mode)
+                        val previous = _state.value
+                        _state.value = previous.copy(volume = volume, ringVolume = ring,
+                            notificationVolume = notification, alarmVolume = alarm, ringerMode = mode,
+                            media = previous.media.takeIf { mediaAccess })
+                        if (!mediaAccess && previous.media != null) media.refresh()
+                        if (previous.canWriteSystemSettings != writeAccess ||
+                            previous.hasNotificationPolicyAccess != policyAccess) coalesce()
                     }
                 }
             }
@@ -176,8 +184,8 @@ class QuickControlsController(context: Context) {
         TileId.LOCATION -> devices.locationIntent()
         TileId.NFC -> devices.nfcIntent()
         TileId.TORCH -> null
-        TileId.ROTATION_LOCK -> if (devices.canWriteSystemSettings()) null else devices.writeSettingsGrantIntent()
-        TileId.FOCUS -> if (devices.hasNotificationPolicyAccess()) null else devices.notificationPolicyIntent()
+        TileId.ROTATION_LOCK -> if (devices.canWriteSystemSettings()) devices.displayFallbackIntent() else devices.writeSettingsGrantIntent()
+        TileId.FOCUS -> if (devices.hasNotificationPolicyAccess()) soundSettingsIntent() else devices.notificationPolicyIntent()
     }
 
     /**
@@ -251,6 +259,11 @@ class QuickControlsController(context: Context) {
         coalesce()
         return result
     }
+
+    /** Public Android volume UI; device/output selection remains OEM/system owned. */
+    fun audioOutputIntent(): Intent = if (android.os.Build.VERSION.SDK_INT >= 29)
+        Intent(android.provider.Settings.Panel.ACTION_VOLUME)
+    else Intent(android.provider.Settings.ACTION_SOUND_SETTINGS)
 
     fun soundSettingsIntent(): Intent = Intent(android.provider.Settings.ACTION_SOUND_SETTINGS)
     fun displaySettingsIntent(): Intent = devices.displayFallbackIntent()

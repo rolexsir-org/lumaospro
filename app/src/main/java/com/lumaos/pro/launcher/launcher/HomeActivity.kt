@@ -465,6 +465,7 @@ class HomeActivity : ComponentActivity(), DrawerController.Host, EditModeControl
         core.cancelBackgroundCacheRelease()
         core.appRepository.registerCallback(packageCallback)
         widgets.startListening()
+        com.lumaos.pro.launcher.widgets.builtin.BuiltinWidgets.startObserving(applicationContext)
         readouts.start()
     }
 
@@ -478,6 +479,7 @@ class HomeActivity : ComponentActivity(), DrawerController.Host, EditModeControl
         shade?.dismissImmediately()
         core.appRepository.unregisterCallback(packageCallback)
         widgets.stopListening()
+        com.lumaos.pro.launcher.widgets.builtin.BuiltinWidgets.stopObserving(applicationContext)
         readouts.stop()
         setHardwareTransitionLayers(false)
         core.scheduleBackgroundCacheRelease()
@@ -551,15 +553,8 @@ class HomeActivity : ComponentActivity(), DrawerController.Host, EditModeControl
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        // Handle host-restore after cloud restore before normal home handling.
-        if (intent?.action == AppWidgetManager.ACTION_APPWIDGET_HOST_RESTORED) {
-            val mapping = widgets.remapRestoredIds(intent)
-            if (mapping.isNotEmpty()) {
-                lifecycleScope.launch { viewModel.remapRestoredWidgetIds(mapping) }
-                // Don't dismiss UI for system restore signal — just remap and refresh.
-                return
-            }
-        }
+        // Host restore is a system broadcast handled by WidgetHostRestoreReceiver,
+        // never an untrusted Intent to this exported HOME activity.
         // Pressing Home on the home screen returns to a clean desktop on page 1.
         when {
             shade?.canDragClose() == true -> shade?.dismiss()
@@ -2600,6 +2595,49 @@ class HomeActivity : ComponentActivity(), DrawerController.Host, EditModeControl
         runCatching {
             startActivity(Intent(this, SettingsActivity::class.java)
                 .putExtra(SettingsActivity.EXTRA_FOCUS_PROTECTION, true))
+        }.onFailure { toast(getString(R.string.screen_unavailable)) }
+    }
+
+    override fun modeState() = viewModel.shadeModeState
+
+    override suspend fun onSelectMode(profile: ContextProfile?) {
+        if (profile == null) ContextEngine.resumeSchedule(this, viewModel.prefs)
+        else ContextEngine.switchManual(this, viewModel.prefs, profile)
+    }
+
+    override suspend fun onSetFocus(profile: ContextProfile, expected: Boolean, enabled: Boolean): Boolean =
+        viewModel.prefs.setShadeFocusEnabled(profile, expected, enabled)
+
+    override suspend fun onPauseFocus(profile: ContextProfile, expectedUnlockUntil: Long, pause: Boolean): Boolean =
+        viewModel.prefs.setShadeFocusPause(profile, expectedUnlockUntil, pause)
+
+    override fun onOpenContextApp(key: ComponentKey) {
+        lifecycleScope.launch {
+            try {
+                val fresh = viewModel.shadeModeState.first()
+                val policy = com.lumaos.pro.launcher.controls.ShadeModePolicy.resolve(fresh, System.currentTimeMillis(), packageName)
+                if (key !in policy.apps) {
+                    toast(getString(R.string.shade_mode_changed_retry))
+                    return@launch
+                }
+                shade?.dismissImmediately()
+                launchApp(key, null) // Existing launch/focus enforcement path, never a bypass.
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                toast(getString(R.string.screen_unavailable))
+            }
+        }
+    }
+
+    override fun contextAppLabel(key: ComponentKey): String? = viewModel.apps.value.firstOrNull { it.key == key }?.label
+
+    override fun onOpenWallpaperStudio() {
+        shade?.dismissImmediately()
+        runCatching {
+            startActivity(Intent(this, com.lumaos.pro.launcher.wallpaper.WallpaperActivity::class.java)
+                .putExtra(com.lumaos.pro.launcher.wallpaper.WallpaperActivity.EXTRA_TARGET_CONTEXT,
+                    viewModel.activeContextProfile.value.name))
         }.onFailure { toast(getString(R.string.screen_unavailable)) }
     }
 

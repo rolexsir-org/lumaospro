@@ -109,6 +109,7 @@ object BackupCodec {
         "drawer_hidden_" to ValueType.STRING,
         "focus_enabled_" to ValueType.BOOLEAN,
         "focus_restricted_" to ValueType.STRING,
+        "shade_priority_" to ValueType.STRING,
         "context_wallpaper_" to ValueType.STRING,
         "backdrop_" to ValueType.STRING
     )

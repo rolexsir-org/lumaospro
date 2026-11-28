@@ -37,7 +37,16 @@ class WidgetSettingsActivity : Activity() {
         }
         title = info.loadLabel(packageManager)
         val kind = BuiltinWidgetKind.entries.firstOrNull { it.component(this) == info.provider }
+        val theme = (application as com.lumaos.pro.launcher.core.LumaApp).core.themes.theme.value
+        val colors = theme.colors
+        window.statusBarColor = colors.background
+        window.navigationBarColor = colors.background
+        androidx.core.view.WindowCompat.getInsetsController(window, window.decorView).apply {
+            isAppearanceLightStatusBars = !theme.isDark
+            isAppearanceLightNavigationBars = !theme.isDark
+        }
         val body = LinearLayout(this).apply {
+            setBackgroundColor(colors.background)
             orientation = LinearLayout.VERTICAL
             val padding = (24 * resources.displayMetrics.density).roundToInt()
             setPadding(padding, padding * 2, padding, padding)
@@ -60,9 +69,13 @@ class WidgetSettingsActivity : Activity() {
                 insets
             }
         }
-        fun text(res: Int) = TextView(this).apply { setText(res); textSize = 16f; body.addView(this) }
+        fun text(res: Int) = TextView(this).apply {
+            setText(res); setTextColor(colors.onSurface); textSize = 16f; body.addView(this)
+        }
         fun button(res: Int, action: () -> Unit) = Button(this).apply {
             setText(res)
+            setTextColor(colors.onAccent)
+            backgroundTintList = android.content.res.ColorStateList.valueOf(colors.accent)
             setOnClickListener { action() }
             body.addView(this)
         }
@@ -72,6 +85,8 @@ class WidgetSettingsActivity : Activity() {
             this.id = R.id.widget_corner_slider
             max = 37
             progress = BuiltinWidgetSettings.radius(this@WidgetSettingsActivity, id)?.toInt()?.minus(1) ?: 0
+            progressTintList = android.content.res.ColorStateList.valueOf(colors.accent)
+            thumbTintList = android.content.res.ColorStateList.valueOf(colors.accent)
             contentDescription = getString(R.string.widget_corner_radius)
             body.addView(this)
         }
@@ -89,6 +104,10 @@ class WidgetSettingsActivity : Activity() {
         fun coordinate(fieldId: Int, hintRes: Int, value: Double?) = EditText(this).apply {
             this.id = fieldId
             hint = getString(hintRes)
+            contentDescription = getString(hintRes)
+            setTextColor(colors.onSurface)
+            setHintTextColor(colors.onSurfaceMuted)
+            backgroundTintList = android.content.res.ColorStateList.valueOf(colors.accent)
             inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL or InputType.TYPE_NUMBER_FLAG_SIGNED
             val separator = java.text.DecimalFormatSymbols.getInstance().decimalSeparator
             setText(value?.toString()?.replace('.', separator).orEmpty())
@@ -100,9 +119,18 @@ class WidgetSettingsActivity : Activity() {
             text(R.string.widget_weather_privacy)
             lat = coordinate(R.id.widget_latitude_input, R.string.widget_latitude, place?.latitude)
             lon = coordinate(R.id.widget_longitude_input, R.string.widget_longitude, place?.longitude)
+            button(R.string.widget_weather_retry) {
+                BuiltinWidgets.configure(applicationContext, info.provider, id)
+            }
         } else {
             lat = null
             lon = null
+        }
+        if (info.provider == android.content.ComponentName(this,
+                com.lumaos.pro.launcher.widgets.music.MusicWidgetProvider::class.java)) {
+            button(R.string.widget_music_access) {
+                startActivity(Intent(this, com.lumaos.pro.launcher.widgets.music.MusicAccessActivity::class.java))
+            }
         }
         when (kind) {
             BuiltinWidgetKind.CALENDAR -> {
@@ -111,6 +139,11 @@ class WidgetSettingsActivity : Activity() {
                     if (BuiltinWidgetData.calendarAllowed(this)) launchSetting(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                         android.net.Uri.fromParts("package", packageName, null))
                     else requestPermissions(arrayOf(Manifest.permission.READ_CALENDAR), CALENDAR_REQUEST)
+                }
+                // Always reachable after "Don't ask again"; do not loop a denied request.
+                button(R.string.widget_open_app_permissions) {
+                    launchSetting(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        android.net.Uri.fromParts("package", packageName, null))
                 }
             }
             BuiltinWidgetKind.USAGE -> {

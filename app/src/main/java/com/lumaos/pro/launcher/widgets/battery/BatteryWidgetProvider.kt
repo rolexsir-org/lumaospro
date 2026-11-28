@@ -35,6 +35,9 @@ class BatteryWidgetProvider : AppWidgetProvider() {
 
     override fun onRestored(context: Context, oldWidgetIds: IntArray, newWidgetIds: IntArray) {
         BuiltinWidgetSettings.restore(context, oldWidgetIds, newWidgetIds)
+        for (id in newWidgetIds) AppWidgetManager.getInstance(context).updateAppWidgetOptions(id, android.os.Bundle().apply {
+            putBoolean(AppWidgetManager.OPTION_APPWIDGET_RESTORE_COMPLETED, true)
+        })
         observeTheme(context.applicationContext)
         refresh(context.applicationContext)
     }
@@ -69,7 +72,7 @@ class BatteryWidgetProvider : AppWidgetProvider() {
             val palette = WidgetGlassPalette.fromTheme(theme)
             ids.forEach { id ->
                 val views = RemoteViews(app.packageName, R.layout.widget_luma_battery)
-                runCatching { WidgetGlassRenderer.plateBitmap(app, theme, BuiltinWidgetSettings.radius(app, id)) }
+                runCatching { WidgetGlassRenderer.plateBitmap(app, theme, BuiltinWidgetSettings.radius(app, id), manager.getAppWidgetOptions(id)) }
                     .onSuccess { views.setImageViewBitmap(R.id.battery_glass_plate, it) }
                     .onFailure {
                         views.setImageViewResource(
@@ -77,6 +80,9 @@ class BatteryWidgetProvider : AppWidgetProvider() {
                             if (theme.isDark) R.drawable.bg_music_glass_dark else R.drawable.bg_music_glass_light
                         )
                     }
+                views.setOnClickPendingIntent(R.id.battery_widget_root, android.app.PendingIntent.getActivity(app, id,
+                    com.lumaos.pro.launcher.widgets.builtin.WidgetSettingsActivity.intent(app, id),
+                    android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE))
                 views.setImageViewBitmap(R.id.battery_icon, WidgetLabArt.battery(level, palette))
                 views.setTextColor(R.id.battery_level, palette.primaryText)
                 views.setTextColor(R.id.battery_status, palette.mutedText)

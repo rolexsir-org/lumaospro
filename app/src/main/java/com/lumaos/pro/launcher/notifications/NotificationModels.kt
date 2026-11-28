@@ -95,7 +95,9 @@ data class NotificationCardModel(
     val reply: NotificationActionModel?,
     val conversation: Boolean,
     /** Android's real group identity, scoped by package when rendered. */
-    val groupKey: String? = null
+    val groupKey: String? = null,
+    /** Original Android category; used only to keep calls/alarms prominent. */
+    val category: String? = null
 )
 
 /**
@@ -184,7 +186,7 @@ object NotificationPolicy {
      * defect). A summary whose children are hidden or already dismissed *is*
      * listed, because it is then the only real notification left.
      */
-    fun visibleCards(raws: List<RawNotification>): List<NotificationCardModel> {
+    fun visibleCards(raws: List<RawNotification>, limit: Int = MAX_CARDS): List<NotificationCardModel> {
         if (raws.isEmpty()) return emptyList()
         val childrenByGroup = raws
             .filter { !it.isGroupSummary && !it.groupKey.isNullOrBlank() }
@@ -202,7 +204,7 @@ object NotificationPolicy {
         }
         return cards
             .sortedWith(compareByDescending<NotificationCardModel> { it.ongoing }.thenByDescending { it.postedAtMillis })
-            .take(MAX_CARDS)
+            .take(limit.coerceIn(0, 60))
     }
 
     private fun card(raw: RawNotification, collapsedCount: Int): NotificationCardModel {
@@ -223,7 +225,8 @@ object NotificationPolicy {
             actions = inlineActions(raw.actions),
             reply = reply,
             conversation = raw.isConversational,
-            groupKey = raw.groupKey?.takeUnless { raw.isGroupSummary || it.isBlank() }
+            groupKey = raw.groupKey?.takeUnless { raw.isGroupSummary || it.isBlank() },
+            category = raw.category
         )
     }
 

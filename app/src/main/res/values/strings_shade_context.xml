@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="shade_mode_change">Change mode</string>
+    <string name="shade_mode_unavailable">Context unavailable</string>
+    <string name="shade_mode_focus_active">\u0020· Focus Protection</string>
+    <string name="shade_mode_focus_paused">\u0020· Protection paused</string>
+    <string name="shade_session_elapsed">Session elapsed: %1$d min</string>
+    <string name="shade_session_unknown">Session start unavailable</string>
+    <string name="shade_mode_manual">Manual selection</string>
+    <string name="shade_mode_manual_until">Manual until %1$s</string>
+    <string name="shade_mode_automatic">Automatic selection</string>
+    <string name="shade_mode_resume_automatic">Resume automatic switching</string>
+    <string name="shade_mode_changed_retry">The mode or policy changed. Please try again.</string>
+    <string name="shade_mode_action_failed">The mode change could not be saved.</string>
+    <string name="shade_session_start">Start Focus Protection</string>
+    <string name="shade_session_end">End Focus Protection</string>
+    <string name="shade_session_pause">Pause protection</string>
+    <string name="shade_session_pause_minutes">Pause for %1$d min</string>
+    <string name="shade_session_resume">Resume protection</string>
+    <string name="shade_pause_until">Protection paused until %1$s</string>
+    <string name="shade_restricted_selected">%1$d app restrictions selected</string>
+    <string name="shade_study_timer">Open study timer</string>
+    <string name="shade_sleep_alarms">Open alarms</string>
+    <string name="shade_next_alarm">Next alarm: %1$s</string>
+    <string name="shade_no_alarm">No upcoming Android alarm reported</string>
+    <string name="shade_dnd_off">Android DND: off</string>
+    <string name="shade_dnd_priority">Android DND: priority exceptions</string>
+    <string name="shade_dnd_alarms">Android DND: alarms only</string>
+    <string name="shade_dnd_silent">Android DND: total silence</string>
+    <string name="shade_dnd_unknown">Android DND: state unavailable</string>
+    <string name="shade_dnd_access_needed">This mode requests DND; Android policy access is required</string>
+    <string name="shade_notifications_all">Notifications remain visible; Android controls interruptions</string>
+    <string name="shade_notifications_priority">Chosen apps prioritized; more notifications remain in their apps</string>
+    <string name="shade_priority_settings">Control Centre priority apps</string>
+    <string name="shade_priority_explanation">Prioritize chosen apps in the Control Centre’s bounded notification list for this context. This does not mute, dismiss, grant an Android DND exception or bypass Focus Protection.</string>
+    <string name="shade_wallpaper">Wallpaper Studio</string>
+    <item type="id" name="shade_mode_title" />
+    <item type="id" name="shade_focus_toggle" />
+    <item type="id" name="shade_focus_pause" />
+    <string name="qc_output_remote">Remote session · Android volume and output controls</string>
+    <string name="qc_output_local">Local session · Android volume and output controls</string>
+    <string name="qc_output_unknown">Output not reported · Android volume controls</string>
+</resources>

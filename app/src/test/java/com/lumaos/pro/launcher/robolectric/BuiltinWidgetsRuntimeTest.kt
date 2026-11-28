@@ -49,10 +49,11 @@ class BuiltinWidgetsRuntimeTest {
         assertEquals(WeatherPlace(33.1, 74.0), WeatherPlace.parse("33,1", "74"))
         assertNull(WeatherPlace.parse("NaN", "74"))
         assertNull(WeatherPlace.parse("45", "181"))
-        val data = WeatherData.parse("""{"current":{"temperature_2m":12.4,"weather_code":3}}""", 123L)
+        val data = WeatherData.parse("""{"current":{"temperature_2m":12.4,"weather_code":3,"time":1700000000}}""", 1700000000123L)
         assertEquals(12.4, data.celsius, 0.001)
         assertEquals(3, data.code)
-        assertEquals(123L, data.fetchedAt)
+        assertEquals(1700000000123L, data.fetchedAt)
+        assertEquals(1700000000000L, data.observedAt)
     }
 
     @Test

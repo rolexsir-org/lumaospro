@@ -313,4 +313,14 @@ class NotificationPolicyTest {
         assertEquals(NotificationPolicy.AgeBucket.HOURS, NotificationPolicy.ageBucket(86_399_999L))
         assertEquals(NotificationPolicy.AgeBucket.DAYS, NotificationPolicy.ageBucket(86_400_000L))
     }
+    @Test fun `hub candidate projection retains categories beyond shade display limit`() {
+        val raws = (0..39).map { raw(key = "$it", postedAtMillis = it.toLong()) } +
+            raw(key = "old-call", postedAtMillis = 0).copy(category = "call")
+        assertEquals(NotificationPolicy.MAX_CARDS, NotificationPolicy.visibleCards(raws).size)
+        val candidates = NotificationPolicy.visibleCards(raws, limit = 60)
+        assertEquals(41, candidates.size)
+        assertEquals("call", candidates.first { it.key == "old-call" }.category)
+        assertTrue(NotificationPolicy.visibleCards(raws, limit = -1).isEmpty())
+    }
+
 }

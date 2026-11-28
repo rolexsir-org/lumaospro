@@ -17,6 +17,13 @@ import android.widget.TextView
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.lumaos.pro.launcher.R
+import com.lumaos.pro.launcher.controls.ShadeContextView
+import com.lumaos.pro.launcher.controls.ShadeModeState
+import com.lumaos.pro.launcher.controls.ShadeModePolicy
+import com.lumaos.pro.launcher.controls.ShadeShortcut
+import com.lumaos.pro.launcher.controls.ShadeTool
+import com.lumaos.pro.launcher.context.ContextProfile
+import com.lumaos.pro.launcher.core.model.ComponentKey
 import com.lumaos.pro.launcher.controls.AudioStream
 import com.lumaos.pro.launcher.controls.QuickControlsController
 import com.lumaos.pro.launcher.controls.QuickControlsHost
@@ -46,6 +53,8 @@ import com.lumaos.pro.launcher.widgets.music.MusicCommand
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 
 /**
  * The LumaOS Pro shade: Quick Controls above, the device's real notifications
@@ -97,6 +106,13 @@ class LumaShade(
         fun onOpenStudio()
         fun onOpenVault()
         fun onOpenFocusProtection()
+        fun onOpenWallpaperStudio()
+        fun modeState(): kotlinx.coroutines.flow.Flow<ShadeModeState>
+        suspend fun onSelectMode(profile: ContextProfile?)
+        suspend fun onSetFocus(profile: ContextProfile, expected: Boolean, enabled: Boolean): Boolean
+        suspend fun onPauseFocus(profile: ContextProfile, expectedUnlockUntil: Long, pause: Boolean): Boolean
+        fun onOpenContextApp(key: ComponentKey)
+        fun contextAppLabel(key: ComponentKey): String?
         fun showMessage(message: String)
         fun appLabel(packageName: String): String?
         fun appIcon(packageName: String): Drawable?
@@ -138,6 +154,13 @@ class LumaShade(
     private var built = false
 
     private var lastControls: QuickControlsSnapshot = QuickControlsSnapshot.EMPTY
+    private var contextView: ShadeContextView? = null
+    private var modeState: ShadeModeState? = null
+    private var modeAvailable = false
+    private var modeAction: Job? = null
+    private var modeActionGeneration = 0
+    private var modeDialog: android.app.AlertDialog? = null
+    private val shortcutById = linkedMapOf<ShadeShortcut, View>()
 
     val isOpen: Boolean get() = openState
     val progress: Float get() = spring.value
@@ -342,6 +365,24 @@ class LumaShade(
         ))
 
         sheetView.addView(buildHeader(), LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        contextView = ShadeContextView(context, object : ShadeContextView.Actions {
+            override fun changeMode() = chooseMode()
+            override fun toggleFocus() {
+                val current = modeState?.takeIf { modeAvailable } ?: return
+                performModeAction { host.onSetFocus(current.profile, current.focusEnabled, !current.focusEnabled) }
+            }
+            override fun pauseFocus() {
+                val current = modeState?.takeIf { modeAvailable } ?: return
+                val presentation = ShadeModePolicy.resolve(current, System.currentTimeMillis(), context.packageName)
+                performModeAction { host.onPauseFocus(current.profile, current.unlockUntil, !presentation.paused) }
+            }
+            override fun openTool() = openModeTool()
+            override fun openApp(key: ComponentKey) = host.onOpenContextApp(key)
+            override fun label(key: ComponentKey) = host.contextAppLabel(key)
+        }).also {
+            it.unavailable()
+            sheetView.addView(it, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
 
         val controlsView = QuickControlsView(context, this)
         quickControls = controlsView
@@ -487,7 +528,7 @@ class LumaShade(
         column.addView(row, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             topMargin = dp(LumaTokens.spaceXXS)
         })
-        fun shortcut(iconRes: Int, titleRes: Int, action: () -> Unit) {
+        fun shortcut(id: ShadeShortcut, iconRes: Int, titleRes: Int, action: () -> Unit) {
             val button = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
@@ -516,13 +557,15 @@ class LumaShade(
                 topMargin = dp(LumaTokens.spaceXXS)
             })
             shortcutViews += Triple(button, icon, label)
+            shortcutById[id] = button
             row.addView(button, LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                 if (row.childCount > 0) marginStart = dp(LumaTokens.spaceXS)
             })
         }
-        shortcut(R.drawable.ic_rx_lock, R.string.shade_vault) { host.onOpenVault() }
-        shortcut(R.drawable.ic_rx_privacy, R.string.shade_focus_protection) { host.onOpenFocusProtection() }
-        shortcut(R.drawable.ic_rx_studio, R.string.shade_customize) { host.onOpenStudio() }
+        shortcut(ShadeShortcut.VAULT, R.drawable.ic_rx_lock, R.string.shade_vault) { host.onOpenVault() }
+        shortcut(ShadeShortcut.FOCUS_PROTECTION, R.drawable.ic_rx_privacy, R.string.shade_focus_protection) { host.onOpenFocusProtection() }
+        shortcut(ShadeShortcut.CUSTOMIZE, R.drawable.ic_rx_studio, R.string.shade_customize) { host.onOpenStudio() }
+        shortcut(ShadeShortcut.WALLPAPER, R.drawable.ic_rx_wallpaper, R.string.shade_wallpaper) { host.onOpenWallpaperStudio() }
         return column
     }
 
@@ -663,6 +706,7 @@ class LumaShade(
             clear.setPadding(dp(LumaTokens.spaceMD), clear.paddingTop, dp(LumaTokens.spaceMD), clear.paddingBottom)
         }
         quickControls?.rebuild(lastControls, controls.torchCapable)
+        renderMode()
         renderNotificationState()
     }
 
@@ -679,9 +723,34 @@ class LumaShade(
 
     private fun startObserving() {
         if (observeJob != null) return
+        modeAvailable = false
+        contextView?.unavailable()
         controls.start()
         controls.onDndChangedByUser = { before, after -> host.onDndChangedByUser(before, after) }
         observeJob = scope.launch {
+            launch {
+                try {
+                    host.modeState().distinctUntilChanged().collectLatest { state ->
+                        modeState = state
+                        modeAvailable = true
+                        renderMode()
+                        renderNotifications()
+                        while (true) {
+                            val now = System.currentTimeMillis()
+                            val expiry = state.unlockUntil.takeIf { it > now } ?: Long.MAX_VALUE
+                            kotlinx.coroutines.delay(minOf(60_000 - now % 60_000, (expiry - now).coerceAtLeast(1)))
+                            renderMode()
+                        }
+                    }
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    modeAvailable = false
+                    contextView?.unavailable()
+                    renderNotifications()
+                    host.showMessage(context.getString(R.string.shade_mode_unavailable))
+                }
+            }
             launch {
                 controls.state.collect { snapshot ->
                     lastControls = snapshot
@@ -689,20 +758,19 @@ class LumaShade(
                     // first snapshot, not when the initial view is constructed.
                     quickControls?.update(snapshot, controls.torchCapable)
                     renderBattery(snapshot)
+                    renderMode()
                 }
             }
             launch {
-                NotificationHub.state.collect { shade ->
-                    adapter?.submit(shade.cards, shade.awaitingReply)
-                    list?.visibility = if (shade.cards.isEmpty()) View.GONE else View.VISIBLE
-                    clearAll?.visibility = if (shade.cards.any { NotificationPolicy.canClear(it.clearable, it.ongoing) }) View.VISIBLE else View.GONE
-                    notificationHeader?.text = if (shade.cards.isEmpty()) {
-                        context.getString(R.string.shade_notifications)
-                    } else {
-                        context.resources.getQuantityString(
-                            R.plurals.shade_notifications_count, shade.cards.size, shade.cards.size
-                        )
+                var previousAccess: NotificationAccessState? = null
+                NotificationHub.state.collect { notificationState ->
+                    if (previousAccess != notificationState.access) {
+                        previousAccess = notificationState.access
+                        // Reuse the existing media source; a revoked listener grant
+                        // must also release session callbacks and stale artwork.
+                        controls.refresh()
                     }
+                    renderNotifications()
                     renderNotificationState()
                 }
             }
@@ -713,7 +781,85 @@ class LumaShade(
         observeJob?.cancel()
         observeJob = null
         controls.stop()
+        quickControls?.onShadeClosed()
+        modeActionGeneration++
+        modeAction?.cancel(); modeAction = null
+        modeDialog?.dismiss(); modeDialog = null
+        modeAvailable = false
         controls.onDndChangedByUser = null
+    }
+
+    private fun renderMode() {
+        val state = modeState?.takeIf { modeAvailable } ?: return
+        val mode = ShadeModePolicy.resolve(state, System.currentTimeMillis(), context.packageName)
+        contextView?.render(mode, lastControls, modeAction?.isActive == true, System.currentTimeMillis())
+        contextView?.applyTheme(host.theme(), host.glassPalette())
+        quickControls?.applyMode(mode, controls.torchCapable)
+        mode.shortcuts.forEachIndexed { index, id ->
+            val view = shortcutById[id] ?: return@forEachIndexed
+            val parent = view.parent as? LinearLayout ?: return@forEachIndexed
+            if (parent.indexOfChild(view) != index) {
+                parent.removeView(view); parent.addView(view, index)
+            }
+            (view.layoutParams as? LayoutParams)?.let {
+                it.marginStart = if (index == 0) 0 else dp(LumaTokens.spaceXS)
+                view.layoutParams = it
+            }
+        }
+    }
+
+    private fun renderNotifications() {
+        val source = NotificationHub.state.value
+        val cards = ShadeModePolicy.notifications(source.cards, modeState?.takeIf { modeAvailable } ?: ShadeModeState())
+        adapter?.submit(cards, source.awaitingReply)
+        list?.visibility = if (cards.isEmpty()) View.GONE else View.VISIBLE
+        clearAll?.visibility = if (source.cards.any { NotificationPolicy.canClear(it.clearable, it.ongoing) }) View.VISIBLE else View.GONE
+        notificationHeader?.text = if (cards.isEmpty()) context.getString(R.string.shade_notifications)
+            else context.resources.getQuantityString(R.plurals.shade_notifications_count, cards.size, cards.size)
+    }
+
+    private fun performModeAction(operation: suspend () -> Boolean) {
+        if (!modeAvailable || modeAction?.isActive == true) return
+        val generation = ++modeActionGeneration
+        modeAction = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+            try {
+                if (!operation()) host.showMessage(context.getString(R.string.shade_mode_changed_retry))
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                host.showMessage(context.getString(R.string.shade_mode_action_failed))
+            } finally {
+                if (modeActionGeneration == generation) {
+                    modeAction = null
+                    renderMode()
+                }
+            }
+        }
+        modeAction?.start()
+        renderMode()
+    }
+
+    private fun chooseMode() {
+        if (!modeAvailable || modeAction?.isActive == true || modeDialog?.isShowing == true) return
+        val profiles = ContextProfile.entries
+        val choices = profiles.map { it.title } + context.getString(R.string.shade_mode_resume_automatic)
+        modeDialog = android.app.AlertDialog.Builder(context)
+            .setTitle(R.string.shade_mode_change)
+            .setItems(choices.toTypedArray()) { _, index ->
+                performModeAction { host.onSelectMode(profiles.getOrNull(index)); true }
+            }.setNegativeButton(android.R.string.cancel, null).create().also { it.show() }
+    }
+
+    private fun openModeTool() {
+        val state = modeState?.takeIf { modeAvailable } ?: return
+        val tool = ShadeModePolicy.resolve(state, System.currentTimeMillis(), context.packageName).tool
+        val action = when (tool) {
+            ShadeTool.TIMER -> android.provider.AlarmClock.ACTION_SHOW_TIMERS
+            ShadeTool.ALARMS -> android.provider.AlarmClock.ACTION_SHOW_ALARMS
+            ShadeTool.NONE -> return
+        }
+        // A genuine system clock destination, never a fake study countdown.
+        openSystemSettings(android.content.Intent(action))
     }
 
     private fun renderBattery(snapshot: QuickControlsSnapshot) {
@@ -859,6 +1005,9 @@ class LumaShade(
         rootLayoutListener?.let { root.removeOnLayoutChangeListener(it) }
         rootLayoutListener = null
         shortcutViews.clear()
+        shortcutById.clear()
+        contextView = null
+        modeState = null
         headerTitle = null
         headerDate = null
         shortcutsTitle = null
@@ -946,6 +1095,12 @@ class LumaShade(
 
     override fun onOpenSoundSettings() = openSystemSettings(controls.soundSettingsIntent())
     override fun onOpenDisplaySettings() = openSystemSettings(controls.displaySettingsIntent())
+
+    override fun onOpenAudioOutput() {
+        runCatching { context.startActivity(controls.audioOutputIntent()) }.onFailure {
+            openSystemSettings(controls.soundSettingsIntent())
+        }
+    }
 
     private fun openSystemSettings(intent: android.content.Intent) {
         runCatching { context.startActivity(intent) }

@@ -173,7 +173,8 @@ data class QuickControlsSnapshot(
     /** True while the WRITE_SETTINGS app-op is granted to LumaOS Pro. */
     val canWriteSystemSettings: Boolean = false,
     /** True while Android allows changing the interruption filter. */
-    val hasNotificationPolicyAccess: Boolean = false
+    val hasNotificationPolicyAccess: Boolean = false,
+    val nextAlarmAtMillis: Long? = null
 ) {
     companion object {
         val EMPTY = QuickControlsSnapshot()

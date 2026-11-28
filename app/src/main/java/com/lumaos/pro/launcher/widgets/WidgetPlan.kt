@@ -43,7 +43,7 @@ object WidgetResizeFlags {
 data class ProviderFacts(
     val resizeMode: Int,
     val minHeightPx: Int,
-    /** API 29+; 0 when unavailable. */
+    /** API 12+ (available throughout our supported range); 0 when unspecified. */
     val minResizeHeightPx: Int,
     /** API 31+; 0 when unavailable. */
     val maxResizeHeightPx: Int,

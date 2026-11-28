@@ -61,6 +61,7 @@ object MusicBridge {
     private var artKey: String? = null
     private var artLoaded = false
     private var artBitmap: Bitmap? = null
+    private var artworkSession: MediaSession.Token? = null
     private var directSource: Bitmap? = null
     private var directScaled: Bitmap? = null
     private val progressEndTask = Runnable { render() }
@@ -174,6 +175,7 @@ object MusicBridge {
         registered = false
         callbacks.values.forEach { (controller, callback) -> runCatching { controller.unregisterCallback(callback) } }
         callbacks.clear(); controllers = emptyList(); manager = null
+        artworkSession = null
         clearArtwork()
     }
 
@@ -228,6 +230,7 @@ object MusicBridge {
         if (ids.isEmpty()) { stop(); return }
         val theme = (app as LumaApp).core.themes.theme.value
         val access = hasAccess(app)
+        if (!access) clearSessions()
         val controller = if (access && registered) selectedController() else null
         val message = when {
             !access -> R.string.music_empty_permission
@@ -237,11 +240,22 @@ object MusicBridge {
         }
         val metadata = controller?.let { runCatching { it.metadata }.getOrNull() }
         val state = controller?.let { runCatching { it.playbackState }.getOrNull() }
+        if (artworkSession != controller?.sessionToken) {
+            clearArtwork()
+            artworkSession = controller?.sessionToken
+        }
         val artwork = metadata?.let { artwork(app, it) }
         val widgetManager = AppWidgetManager.getInstance(app)
         ids.forEach { id ->
             val views = RemoteViews(app.packageName, R.layout.widget_luma_music)
             applyTheme(app, views, theme, id)
+            // A reused RemoteViews must stop its previous host-side clock even
+            // when the session vanished or the next player has no duration.
+            views.setChronometer(R.id.music_elapsed_clock, SystemClock.elapsedRealtime(), null, false)
+            views.setViewVisibility(R.id.music_elapsed_clock, View.GONE)
+            views.setOnClickPendingIntent(R.id.music_widget_root, PendingIntent.getActivity(app, id,
+                com.lumaos.pro.launcher.widgets.builtin.WidgetSettingsActivity.intent(app, id),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
             if (message != null || controller == null) {
                 views.setViewVisibility(R.id.music_empty, View.VISIBLE)
                 views.setViewVisibility(R.id.music_active, View.GONE)
@@ -262,6 +276,11 @@ object MusicBridge {
         fun text(vararg keys: String): String? = keys.firstNotNullOfOrNull { key ->
             runCatching { metadata?.getText(key)?.toString()?.trim()?.take(200)?.takeIf(String::isNotEmpty) }.getOrNull()
         }
+        val options = AppWidgetManager.getInstance(app).getAppWidgetOptions(id)
+        val height = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT)
+        val largeFont = app.resources.configuration.fontScale > 1.3f
+        views.setViewVisibility(R.id.music_player_label, if (largeFont) View.GONE else View.VISIBLE)
+        views.setViewVisibility(R.id.music_art, if (largeFont) View.GONE else View.VISIBLE)
         val title = text(MediaMetadata.METADATA_KEY_TITLE, MediaMetadata.METADATA_KEY_DISPLAY_TITLE)
             ?: app.getString(R.string.music_unknown_title)
         val artist = text(MediaMetadata.METADATA_KEY_ARTIST, MediaMetadata.METADATA_KEY_ALBUM_ARTIST,
@@ -273,6 +292,8 @@ object MusicBridge {
         views.setTextViewText(R.id.music_player_label, player)
         views.setTextViewText(R.id.music_title, title)
         views.setTextViewText(R.id.music_artist, artist)
+        views.setOnClickPendingIntent(R.id.music_art, null)
+        views.setContentDescription(R.id.music_art, app.getString(R.string.music_artwork))
         if (artwork != null) {
             views.setInt(R.id.music_art, "setColorFilter", 0)
             views.setImageViewBitmap(R.id.music_art, artwork)
@@ -303,7 +324,7 @@ object MusicBridge {
             state.lastPositionUpdateTime in 1..now
         val canShow = state != null && (isRunning || state.state == PlaybackState.STATE_PAUSED)
         val position = if (canShow) MusicLogic.position(state!!.position, duration, state.lastPositionUpdateTime, now, isRunning) else null
-        if (position != null) {
+        if (position != null && !(largeFont && height in 1..220)) {
             views.setViewVisibility(R.id.music_progress_row, View.VISIBLE)
             val durationText = MusicLogic.formatTime(duration)
             views.setTextViewText(R.id.music_duration, durationText)
@@ -332,7 +353,7 @@ object MusicBridge {
 
     private fun applyTheme(app: Context, views: RemoteViews, theme: ResolvedTheme, id: Int) {
         val palette = WidgetGlassPalette.fromTheme(theme)
-        runCatching { WidgetGlassRenderer.plateBitmap(app, theme, BuiltinWidgetSettings.radius(app, id)) }
+        runCatching { WidgetGlassRenderer.plateBitmap(app, theme, BuiltinWidgetSettings.radius(app, id), AppWidgetManager.getInstance(app).getAppWidgetOptions(id)) }
             .onSuccess { views.setImageViewBitmap(R.id.music_glass_plate, it) }
             .onFailure {
                 views.setImageViewResource(

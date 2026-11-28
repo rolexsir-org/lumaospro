@@ -30,14 +30,18 @@ internal object BuiltinWidgetData {
     fun calendar(context: Context): WidgetReading {
         if (!calendarAllowed(context)) return WidgetReading(context.getString(R.string.widget_calendar_permission))
         val now = System.currentTimeMillis()
+        // All-day instances are UTC date markers, not instants in the local zone.
+        val allDayStart = LocalDate.now(ZoneId.systemDefault()).atStartOfDay(java.time.ZoneOffset.UTC)
+            .toInstant().toEpochMilli()
         val range = Instances.CONTENT_URI.buildUpon().apply {
-            ContentUris.appendId(this, now)
+            ContentUris.appendId(this, minOf(now, allDayStart))
             ContentUris.appendId(this, now + 7 * DateUtils.DAY_IN_MILLIS)
         }.build()
         context.contentResolver.query(range,
             arrayOf(Instances.TITLE, Instances.BEGIN, Instances.ALL_DAY),
-            "${Instances.VISIBLE} = 1 AND ${Instances.STATUS} != ?",
-            arrayOf(android.provider.CalendarContract.Events.STATUS_CANCELED.toString()),
+            "${Instances.VISIBLE} = 1 AND (${Instances.STATUS} IS NULL OR ${Instances.STATUS} != ?) AND " +
+                "((${Instances.ALL_DAY} = 1 AND ${Instances.END} > ?) OR (${Instances.ALL_DAY} = 0 AND ${Instances.END} > ?))",
+            arrayOf(android.provider.CalendarContract.Events.STATUS_CANCELED.toString(), allDayStart.toString(), now.toString()),
             "${Instances.BEGIN} ASC"
         )?.use { cursor ->
             if (!cursor.moveToFirst()) return WidgetReading(context.getString(R.string.widget_no_events))
@@ -45,8 +49,9 @@ internal object BuiltinWidgetData {
             val start = cursor.getLong(1)
             val flags = if (allDay) DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_UTC
                 else DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_TIME
-            return WidgetReading(cursor.getString(0)?.takeIf { it.isNotBlank() }
-                ?: context.getString(R.string.widget_untitled_event), DateUtils.formatDateTime(context, start, flags))
+            return WidgetReading(cursor.getString(0)?.take(500)?.takeIf { it.isNotBlank() }
+                ?: context.getString(R.string.widget_untitled_event), if (allDay) context.getString(R.string.widget_calendar_all_day, DateUtils.formatDateTime(context, start, flags))
+                else DateUtils.formatDateTime(context, start, flags))
         }
         return WidgetReading(context.getString(R.string.widget_data_unavailable))
     }
@@ -68,12 +73,22 @@ internal object BuiltinWidgetData {
         val start = today.atStartOfDay(zone).toInstant().toEpochMilli()
         val now = System.currentTimeMillis()
         if (android.os.Build.VERSION.SDK_INT < 28) {
-            val stats = context.getSystemService(UsageStatsManager::class.java)
-                ?.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, start, now)
+            // queryUsageStats returns entire platform buckets, even when a bucket
+            // begins before our local midnight. Clip actual foreground events instead.
+            @Suppress("DEPRECATION")
+            val events = context.getSystemService(UsageStatsManager::class.java)
+                ?.queryEvents(start - DateUtils.DAY_IN_MILLIS, now)
                 ?: return WidgetReading(context.getString(R.string.widget_data_unavailable))
-            if (stats.isEmpty()) return WidgetReading(context.getString(R.string.widget_data_unavailable))
-            return WidgetReading(duration(context, stats.sumOf { it.totalTimeInForeground }),
-                context.getString(R.string.widget_usage_app_today))
+            val timer = ForegroundTime(start, now)
+            val event = UsageEvents.Event()
+            while (events.hasNextEvent() && events.getNextEvent(event)) {
+                when (event.eventType) {
+                    UsageEvents.Event.MOVE_TO_FOREGROUND -> timer.record(event.timeStamp, event.packageName, true)
+                    UsageEvents.Event.MOVE_TO_BACKGROUND -> timer.record(event.timeStamp, event.packageName, false)
+                }
+            }
+            val elapsed = timer.total() ?: return WidgetReading(context.getString(R.string.widget_data_unavailable))
+            return WidgetReading(duration(context, elapsed), context.getString(R.string.widget_usage_app_today))
         }
         val boundaries = (6 downTo 0).map { today.minusDays(it.toLong()).atStartOfDay(zone).toInstant().toEpochMilli() }
         val events = context.getSystemService(UsageStatsManager::class.java)
@@ -118,4 +133,23 @@ internal class ScreenTime(private val start: Long, private val now: Long) {
     }
 
     fun total(): Long? = if (!known) null else elapsed + (opening?.let { now - it } ?: 0L)
+}
+
+/** API 26–27 foreground time is not screen-on time. Never sum overlapping app buckets. */
+internal class ForegroundTime(start: Long, private val now: Long) {
+    private val timer = ScreenTime(start, now)
+    private var foreground: String? = null
+
+    fun record(timestamp: Long, packageName: String?, active: Boolean) {
+        if (timestamp > now || packageName.isNullOrBlank()) return
+        if (active) {
+            foreground = packageName
+            timer.record(timestamp, true)
+        } else if (foreground == null || foreground == packageName) {
+            foreground = null
+            timer.record(timestamp, false)
+        }
+    }
+
+    fun total(): Long? = timer.total()
 }

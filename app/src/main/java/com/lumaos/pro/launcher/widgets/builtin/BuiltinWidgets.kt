@@ -24,6 +24,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.collect
 import java.util.Locale
 
 internal enum class BuiltinWidgetKind(val provider: Class<out AppWidgetProvider>, val title: Int, val layout: Int) {
@@ -70,10 +71,17 @@ abstract class BuiltinWidgetProvider : AppWidgetProvider() {
                     AppWidgetManager.ACTION_APPWIDGET_DELETED -> {
                         val id = intent.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID)
                         BuiltinWidgetSettings.delete(app, intArrayOf(id))
+                        if (kind == BuiltinWidgetKind.WEATHER) WeatherRefreshJob.enqueue(app,
+                            AppWidgetManager.getInstance(app).getAppWidgetIds(kind.component(app)).filter { it != id }.toIntArray(), true)
                     }
-                    AppWidgetManager.ACTION_APPWIDGET_DISABLED -> if (kind == BuiltinWidgetKind.WEATHER) {
-                        WeatherRefreshJob.cancel(app)
-                        WeatherData.clear(app)
+                    Intent.ACTION_TIME_CHANGED, Intent.ACTION_TIMEZONE_CHANGED,
+                    Intent.ACTION_LOCALE_CHANGED, Intent.ACTION_DATE_CHANGED -> BuiltinWidgets.refreshNow(app, kind)
+                    AppWidgetManager.ACTION_APPWIDGET_DISABLED -> {
+                        if (kind == BuiltinWidgetKind.WEATHER) {
+                            WeatherRefreshJob.cancel(app)
+                            WeatherData.clear(app)
+                        }
+                        BuiltinWidgets.releaseThemeIfUnused(app)
                     }
                 }
             } catch (e: RuntimeException) {
@@ -95,6 +103,101 @@ class ScreenTimeWidgetProvider : BuiltinWidgetProvider()
 internal object BuiltinWidgets {
     internal val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    private var themeJob: kotlinx.coroutines.Job? = null
+
+    @Synchronized
+    private fun observeTheme(context: Context) {
+        if (themeJob?.isActive == true) return
+        val app = context.applicationContext as? LumaApp ?: return
+        themeJob = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+            app.core.themes.theme.collect { refreshAll(app) }
+        }
+        themeJob?.start()
+    }
+
+    @Synchronized
+    internal fun releaseThemeIfUnused(context: Context) {
+        val manager = AppWidgetManager.getInstance(context)
+        if (BuiltinWidgetKind.entries.any { manager.getAppWidgetIds(it.component(context)).isNotEmpty() }) return
+        themeJob?.cancel(); themeJob = null
+        stopObserving(context)
+    }
+
+    // Only the visible Home owns these short-lived observers. External hosts keep
+    // the native, inexact provider updates; no resident service or duplicate host.
+    private var calendarObserver: android.database.ContentObserver? = null
+    private var changesReceiver: android.content.BroadcastReceiver? = null
+    private var midnightJob: kotlinx.coroutines.Job? = null
+    private var calendarJob: kotlinx.coroutines.Job? = null
+
+    @Synchronized
+    fun startObserving(context: Context) {
+        val app = context.applicationContext
+        if (changesReceiver != null) return
+        val manager = AppWidgetManager.getInstance(app)
+        if (BuiltinWidgetKind.entries.none { manager.getAppWidgetIds(it.component(app)).isNotEmpty() }) return
+        val receiver = object : android.content.BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                scheduleMidnight(app)
+                val pending = goAsync()
+                scope.launch { try { refreshAll(app) } finally { pending?.finish() } }
+            }
+        }
+        val filter = android.content.IntentFilter().apply {
+            addAction(Intent.ACTION_DATE_CHANGED)
+            addAction(Intent.ACTION_TIME_CHANGED)
+            addAction(Intent.ACTION_TIMEZONE_CHANGED)
+            addAction(Intent.ACTION_LOCALE_CHANGED)
+            addAction(Intent.ACTION_DEVICE_STORAGE_LOW)
+            addAction(Intent.ACTION_DEVICE_STORAGE_OK)
+        }
+        runCatching {
+            androidx.core.content.ContextCompat.registerReceiver(app, receiver, filter,
+                androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
+            changesReceiver = receiver
+        }.onFailure { LumaLog.w("Widget system-change observer unavailable") }
+        if (BuiltinWidgetData.calendarAllowed(app) && AppWidgetManager.getInstance(app)
+                .getAppWidgetIds(BuiltinWidgetKind.CALENDAR.component(app)).isNotEmpty()) {
+            val observer = object : android.database.ContentObserver(android.os.Handler(android.os.Looper.getMainLooper())) {
+                override fun onChange(selfChange: Boolean) {
+                    calendarJob?.cancel()
+                    calendarJob = scope.launch {
+                        kotlinx.coroutines.delay(300) // Coalesce a provider's batch of inserts/deletes.
+                        refreshNow(app, BuiltinWidgetKind.CALENDAR)
+                    }
+                }
+            }
+            runCatching {
+                app.contentResolver.registerContentObserver(android.provider.CalendarContract.CONTENT_URI, true, observer)
+                calendarObserver = observer
+            }.onFailure { LumaLog.w("Widget calendar observer unavailable") }
+        }
+        scheduleMidnight(app)
+    }
+
+    private fun scheduleMidnight(context: Context) {
+        midnightJob?.cancel()
+        midnightJob = scope.launch {
+            while (true) {
+                val zone = java.time.ZoneId.systemDefault()
+                val next = java.time.LocalDate.now(zone).plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+                kotlinx.coroutines.delay((next - System.currentTimeMillis()).coerceAtLeast(1L))
+                refreshAll(context)
+            }
+        }
+    }
+
+    @Synchronized
+    fun stopObserving(context: Context) {
+        val app = context.applicationContext
+        changesReceiver?.let { runCatching { app.unregisterReceiver(it) } }
+        changesReceiver = null
+        calendarObserver?.let { runCatching { app.contentResolver.unregisterContentObserver(it) } }
+        calendarObserver = null
+        midnightJob?.cancel(); midnightJob = null
+        calendarJob?.cancel(); calendarJob = null
+    }
+
     suspend fun refreshAll(context: Context) = kotlinx.coroutines.withContext(Dispatchers.IO) {
         for (kind in BuiltinWidgetKind.entries) refreshNow(context, kind)
     }
@@ -115,6 +218,7 @@ internal object BuiltinWidgets {
             val ids = AppWidgetManager.getInstance(context).getAppWidgetIds(kind.component(context))
             val targets = if (requested == null) ids else ids.filter { it in requested }.toIntArray()
             if (targets.isEmpty()) return
+            observeTheme(context)
             render(context, kind, targets)
             if (kind == BuiltinWidgetKind.WEATHER) WeatherRefreshJob.enqueue(context, ids, reconfigure)
         }.onFailure { LumaLog.e("Bundled widget refresh failed", it) }
@@ -136,10 +240,11 @@ internal object BuiltinWidgets {
             val options = manager.getAppWidgetOptions(id)
             val width = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH)
             val height = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT)
-            val compact = width in 1..145 || height in 1..78
+            val largeFont = app.resources.configuration.fontScale > 1.3f
+            val compact = width in 1..180 || height in 1..110 || largeFont
             val views = RemoteViews(app.packageName, kind.layout)
             views.setImageViewBitmap(R.id.builtin_widget_plate,
-                WidgetGlassRenderer.plateBitmap(app, theme, BuiltinWidgetSettings.radius(app, id)))
+                WidgetGlassRenderer.plateBitmap(app, theme, BuiltinWidgetSettings.radius(app, id), options))
             val click = PendingIntent.getActivity(app, id, WidgetSettingsActivity.intent(app, id),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
             views.setOnClickPendingIntent(R.id.builtin_widget_root, click)
@@ -157,17 +262,34 @@ internal object BuiltinWidgets {
                     }
                 }
                 else -> {
+                    // Hosts may reapply the same layout instead of reinflating it.
+                    // Reset every optional element so revoked/missing data cannot
+                    // retain artwork or a chart from an earlier successful update.
+                    listOf(R.id.builtin_widget_visual, R.id.builtin_widget_calendar_tile,
+                        R.id.builtin_widget_meter, R.id.builtin_widget_source).forEach {
+                        views.setViewVisibility(it, View.GONE)
+                    }
                     val value = reading ?: WeatherData.reading(app, BuiltinWidgetSettings.place(app, id))
+                    views.setViewVisibility(R.id.builtin_widget_title,
+                        if (height in 1..90 || (largeFont && height < 160)) View.GONE else View.VISIBLE)
                     views.setTextViewText(R.id.builtin_widget_title, app.getString(kind.title).uppercase(Locale.getDefault()))
                     views.setTextViewText(R.id.builtin_widget_value, value.value)
                     views.setTextViewText(R.id.builtin_widget_detail, value.detail)
                     views.setViewVisibility(R.id.builtin_widget_detail, if (value.detail.isBlank()) View.GONE else View.VISIBLE)
+                    views.setContentDescription(R.id.builtin_widget_value, value.value)
+                    views.setInt(R.id.builtin_widget_value, "setMaxLines", if (compact) 1 else 2)
                     views.setTextColor(R.id.builtin_widget_title, palette.mutedText)
                     views.setTextColor(R.id.builtin_widget_value, palette.primaryText)
                     views.setTextColor(R.id.builtin_widget_detail, palette.mutedText)
+                    views.setInt(R.id.builtin_widget_detail, "setMaxLines", if (compact) 1 else 3)
+                    if (kind == BuiltinWidgetKind.WEATHER) {
+                        views.setViewVisibility(R.id.builtin_widget_source, View.VISIBLE)
+                        views.setTextViewText(R.id.builtin_widget_source, app.getString(R.string.widget_weather_source))
+                        views.setTextColor(R.id.builtin_widget_source, palette.mutedText)
+                    }
                     views.setTextViewTextSize(R.id.builtin_widget_value, TypedValue.COMPLEX_UNIT_SP,
                         if (compact) 16f else 27f)
-                    val showsVisual = width == 0 || width >= 148
+                    val showsVisual = !largeFont && (width == 0 || width >= 220) && (height == 0 || height >= 90)
                     when {
                         kind == BuiltinWidgetKind.CALENDAR && showsVisual -> {
                             views.setViewVisibility(R.id.builtin_widget_visual, View.VISIBLE)
