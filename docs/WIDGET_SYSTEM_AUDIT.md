@@ -111,7 +111,7 @@ Paths below are relative to `app/src/main/` unless stated otherwise.
 
 ### 8. Screen Time
 
-**Already implemented:** optional Usage Access, API 28+ interactive/non-interactive event intervals clipped to local midnight (including DST day lengths), shutdown/startup terminators, up to seven days of observed history, unavailable days not invented as bars. No top apps/demo durations.
+**Already implemented:** optional Usage Access, API 28+ interactive/non-interactive event intervals clipped to local midnight (including DST day lengths), shutdown/startup terminators, up to seven days of observed history, unavailable days not invented as bars. No top apps/demo durations. The same user-granted Usage Access also serves the opt-in Focus Protection usage summary (`focus/FocusUsageAccess.kt`, which reuses `BuiltinWidgetData.usageAllowed`); revoking it affects both, and neither stores readings (see `docs/FOCUS_PROTECTION.md`).
 
 **Original defect:** **BROKEN API 26–27**: queryUsageStats daily buckets can overlap the requested start boundary; summing totalTimeInForeground does not prove “today” and can include yesterday.
 
