@@ -156,9 +156,8 @@ class FocusRestrictionView @JvmOverloads constructor(
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = dp(8f) }
         }
-        // Emergency temporary unlock. Hidden unless the host passes a handler:
-        // layer 1 (HomeActivity) and layer 2 (FocusRestrictionActivity) both
-        // offer it with the user's configured duration.
+        // Emergency temporary unlock. Hidden unless the host passes a handler;
+        // HomeActivity offers it with the user's configured duration.
         val unlockButton = TextView(context).apply {
             tag = TAG_UNLOCK
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)

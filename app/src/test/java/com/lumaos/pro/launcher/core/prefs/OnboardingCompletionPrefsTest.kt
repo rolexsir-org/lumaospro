@@ -1,7 +1,7 @@
 package com.lumaos.pro.launcher.core.prefs
 
-import com.lumaos.pro.launcher.context.FocusAccessConsent
-import com.lumaos.pro.launcher.context.FocusAccessConsentState
+import com.lumaos.pro.launcher.focus.FocusMode
+import com.lumaos.pro.launcher.focus.FocusModeConfig
 import com.lumaos.pro.launcher.core.util.OnboardingEligibility
 import com.lumaos.pro.launcher.ui.theme.ExperienceProfile
 import kotlinx.coroutines.flow.first
@@ -16,8 +16,8 @@ import org.junit.Test
  * These are the "relaunch after completion" and "replay does not reset
  * preferences" cases at the storage layer: a fresh [LumaPrefs] over the same
  * file (what process death produces) reads the same completion flag, and writing
- * that flag touches nothing else — not the experience profile, not the recorded
- * accessibility consent.
+ * that flag touches nothing else — not the experience profile, not Focus
+ * Protection settings.
  *
  * Completion deliberately reuses the pre-existing `onboardingDone` key rather
  * than adding a second flag, so there is one durable answer to "has this
@@ -73,16 +73,16 @@ class OnboardingCompletionPrefsTest {
     }
 
     @Test
-    fun `completion and a replay leave recorded accessibility consent alone`() = withDir { dir ->
+    fun `completion and a replay leave Focus Protection settings alone`() = withDir { dir ->
+        val study = FocusModeConfig(durationMinutes = 45, reminderEveryMinutes = 25)
         withStore(dir) { prefs ->
-            prefs.setFocusAccessConsent(FocusAccessConsent.agree(1_700_000_000_000L))
+            prefs.setFocusModeConfig(FocusMode.STUDY, study)
             prefs.setOnboardingDone(true)
         }
 
         withStore(dir) { relaunched ->
-            val consent = relaunched.focusAccessConsent.first()
-            assertEquals(FocusAccessConsentState.GRANTED, consent.state)
-            assertTrue(FocusAccessConsent.grantsAccess(consent))
+            assertEquals(study, relaunched.focusModeConfigs.first()[FocusMode.STUDY])
+            assertTrue(relaunched.isOnboardingDoneOnce())
         }
     }
 }

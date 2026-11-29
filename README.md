@@ -23,8 +23,7 @@ opaque, readable surfaces on devices without blur support. See [docs/DESIGN_SYST
 | [PRIVACY_POLICY_DRAFT.md](PRIVACY_POLICY_DRAFT.md) | Publisher-review draft for the Play Data safety form. Has placeholders — **not** a publishable policy |
 | [docs/DESIGN_SYSTEM.md](docs/DESIGN_SYSTEM.md) | Design System v3.2 / Luma Glass reference: tokens, colour, type, iconography, shapes, motion, token map |
 | [docs/QA_CHECKLIST.md](docs/QA_CHECKLIST.md) | What has actually been verified versus what still needs a build or a device, plus the release acceptance gate |
-| [docs/FOCUS_ENFORCEMENT.md](docs/FOCUS_ENFORCEMENT.md) | Focus Protection's three enforcement levels, what each can and cannot block, and the permission notes |
-| [docs/ACCESSIBILITY_DISCLOSURE.md](docs/ACCESSIBILITY_DISCLOSURE.md) | What the optional accessibility service observes, what it never stores or transmits, and the prominent disclosure / consent / revocation flow |
+| [docs/FOCUS_PROTECTION.md](docs/FOCUS_PROTECTION.md) | Focus Protection modes, sessions, schedules, reminders and progress: what each part does and does not do, the alarm design, permissions and privacy (no accessibility service) |
 | [docs/VAULT.md](docs/VAULT.md) | LumaOS Vault: construction, storage layout, backup, known limitations |
 | [docs/VAULT_THREAT_MODEL.md](docs/VAULT_THREAT_MODEL.md) | What the Vault defends, what it does **not**, and where that line sits |
 | [docs/MANAGED_DEVICE_DEPLOYMENT.md](docs/MANAGED_DEVICE_DEPLOYMENT.md) | Optional kiosk / MDM deployment through Android's own `DevicePolicyManager` |
@@ -265,7 +264,7 @@ com.lumaos.pro.launcher
 ├── vault/           LumaOS Vault — core/ (pure crypto + storage), platform/ (Android
 │                    façade), ui/ (Activities). See docs/VAULT.md.
 ├── onboarding/      OnboardingActivity, OnboardingFlow, OnboardingScreens (Compose;
-│                    seven-step walkthrough, replayable from Settings)
+│                    six-step walkthrough, replayable from Settings)
 └── ui/              IconCatalog (LumaIcon), ThemeMode compatibility, glass/ components
     └── theme/       ThemeRepository, ThemeEngine, LumaDesignTokens (v3.2),
                      contrast, atmosphere, presets
@@ -394,17 +393,21 @@ Study, then Personal. Context selection and all schedule/layout/visibility data
 remain on-device. Optional voice commands use Android's installed recognition
 activity to switch profiles or open apps; LumaOS Pro does not retain transcripts.
 
-Work and Study can also enable Focus Protection: chosen apps are intercepted when
-launched from LumaOS Pro, and an optional, off-by-default accessibility grant
-extends that to restricted apps opened from notifications, Recents, or other
-apps. The grant is requested only after a prominent in-app disclosure with
-explicit Agree and Decline actions; the answer is stored separately from the
-Android permission, and enforcement requires both. Enforcement is package-level
-only — never content inside apps — and Personal and Sleep never inherit
-restrictions. Details, the exact data inventory, and the explicit list of what
-Android does not permit are in
-[docs/FOCUS_ENFORCEMENT.md](docs/FOCUS_ENFORCEMENT.md) and
-[docs/ACCESSIBILITY_DISCLOSURE.md](docs/ACCESSIBILITY_DISCLOSURE.md).
+**Focus Protection** (Settings → Advanced → Focus Protection) adds Study,
+Work, Sleep and up to four Custom modes with session timers (pause, resume,
+end early, completion), schedules, optional break/check-in and bedtime
+reminders, and on-device progress and history that survive restarts and
+reboots. Built-in modes reuse the context schedules above; Custom modes have a
+name, length, schedule and a list of apps used only for planning. An optional
+usage summary shows today's foreground time for those apps after the user
+grants Android's Usage Access; it is read on demand and never stored.
+
+Work and Study can also pause chosen apps **launched from LumaOS Pro** (home,
+drawer, dock, search, folders), with an emergency unlock. Apps opened from
+notifications, Recents, other apps or another launcher are not affected:
+LumaOS Pro uses **no accessibility service** and does not detect or block the
+foreground app system-wide. Details are in
+[docs/FOCUS_PROTECTION.md](docs/FOCUS_PROTECTION.md).
 
 Optional context-change notifications are controlled by a master switch and a
 per-profile preference, and request Android's notification permission only when
@@ -583,15 +586,14 @@ silent control over other apps.
 | Permission | Why |
 |---|---|
 | `REQUEST_DELETE_PACKAGES` | The user-confirmed uninstall action |
-| `RECEIVE_BOOT_COMPLETED` | Only rebuilds the next inexact context-profile alarm after a reboot |
-| `POST_NOTIFICATIONS` | Requested only if the user enables context alerts |
+| `RECEIVE_BOOT_COMPLETED` | Only rebuilds the next inexact context-profile and Focus Protection alarms after a reboot |
+| `POST_NOTIFICATIONS` | Requested only if the user enables context alerts or Focus Protection reminders |
 | `USE_BIOMETRIC` | Optional platform biometric Vault unlock (normal permission, not runtime) |
 | `USE_FINGERPRINT` | The same path on older Android releases |
 | `SET_WALLPAPER` | User-initiated static wallpaper changes only |
 | `CAMERA` | Vault private camera and scanner; requested at the moment of use |
 | `RECORD_AUDIO` | Vault recorder; requested at the moment of use |
 | `BIND_NOTIFICATION_LISTENER_SERVICE` | The optional notification-access grant shared by the Music widget and the launcher shade |
-| `BIND_ACCESSIBILITY_SERVICE` | Optional Focus Protection layer 2: observes only the foreground package name during Work/Study sessions, off by default, enabled by the user in system settings after a prominent in-app disclosure with explicit consent (see `docs/ACCESSIBILITY_DISCLOSURE.md`) |
 
 `CAMERA` and `RECORD_AUDIO` are both optional parts of the product: refusing the
 microphone leaves the recorder explaining itself while every other Vault surface
@@ -603,10 +605,9 @@ so with existing content still accessible. Both `<uses-feature>` entries
 Deliberately **not** requested: `QUERY_ALL_PACKAGES` (app discovery uses
 Android's `LauncherApps` API plus a declared `<queries>` block), `KILL_BACKGROUND_PROCESSES`
 and `FORCE_STOP` (LumaOS Pro does not terminate other applications),
-and any device-admin binding. The
-accessibility binding above is optional and off by default; every core feature
-works without it, and the service stays inert until the in-app disclosure is
-accepted, even if the user enabled it in system settings. `PACKAGE_USAGE_STATS` is used only for the opt-in Screen Time widget. Calendar access is requested only by its widget. The optional Weather widget uses internet access for coordinates entered by the user. See [Widget implementation audit](docs/WIDGET_SYSTEM_AUDIT.md).
+any device-admin binding, and any accessibility service binding
+(`BIND_ACCESSIBILITY_SERVICE`; Focus Protection no longer uses one), exact-alarm
+or overlay permission. `PACKAGE_USAGE_STATS` is used only for the opt-in Screen Time widget and the opt-in Focus Protection usage summary, both after the user grants Usage Access in system settings. Calendar access is requested only by its widget. The optional Weather widget uses internet access for coordinates entered by the user. See [Widget implementation audit](docs/WIDGET_SYSTEM_AUDIT.md).
 
 ---
 

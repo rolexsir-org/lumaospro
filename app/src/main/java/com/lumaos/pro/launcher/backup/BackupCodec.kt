@@ -88,6 +88,11 @@ object BackupCodec {
         // Emergency unlock length is a durable user setting; the live unlock
         // itself (focus_unlock_until/_profile) is transient and stays excluded.
         "focus_unlock_minutes" to ValueType.INT,
+        // Focus Protection custom modes are settings and travel with a backup.
+        // The running session, its history, schedule/bedtime markers and the
+        // reminder/usage-summary opt-ins are device-local and stay excluded:
+        // the opt-ins depend on permissions granted on this device only.
+        "focus_custom_modes" to ValueType.STRING,
         "onboarding_done" to ValueType.BOOLEAN
     )
 
@@ -109,6 +114,7 @@ object BackupCodec {
         "drawer_hidden_" to ValueType.STRING,
         "focus_enabled_" to ValueType.BOOLEAN,
         "focus_restricted_" to ValueType.STRING,
+        "focus_mode_config_" to ValueType.STRING,
         "shade_priority_" to ValueType.STRING,
         "context_wallpaper_" to ValueType.STRING,
         "backdrop_" to ValueType.STRING

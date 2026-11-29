@@ -19,20 +19,19 @@ import org.junit.Test
 class OnboardingFlowTest {
 
     @Test
-    fun `the walkthrough has exactly seven steps in the requested order`() {
+    fun `the walkthrough has exactly six steps in the requested order`() {
         assertEquals(
             listOf(
                 OnboardingStep.WELCOME,
                 OnboardingStep.GESTURES,
                 OnboardingStep.PERSONALIZE,
                 OnboardingStep.FOCUS_PROTECTION,
-                OnboardingStep.ACCESSIBILITY,
                 OnboardingStep.HOME_ROLE,
                 OnboardingStep.COMPLETE
             ),
             OnboardingFlow.steps
         )
-        assertEquals(7, OnboardingFlow.totalSteps)
+        assertEquals(6, OnboardingFlow.totalSteps)
     }
 
     @Test
@@ -78,8 +77,7 @@ class OnboardingFlowTest {
             listOf(
                 OnboardingStep.GESTURES,
                 OnboardingStep.PERSONALIZE,
-                OnboardingStep.FOCUS_PROTECTION,
-                OnboardingStep.ACCESSIBILITY
+                OnboardingStep.FOCUS_PROTECTION
             ),
             OnboardingFlow.steps.filter { it.optionalTutorial }
         )
@@ -127,20 +125,26 @@ class OnboardingFlowTest {
     }
 
     @Test
-    fun `declining the optional accessibility step continues to the home role step`() {
-        // The activity calls next() after persisting a decline; the optional
-        // feature must not block the required default-launcher decision.
-        val afterAccessibility = OnboardingFlow.next(
-            OnboardingState(OnboardingStep.ACCESSIBILITY, OnboardingMode.FIRST_RUN)
+    fun `the focus protection step continues straight to the home role step`() {
+        // There is no permission step any more: Focus Protection asks for
+        // nothing during onboarding, and the next stop is the Home role.
+        val afterFocus = OnboardingFlow.next(
+            OnboardingState(OnboardingStep.FOCUS_PROTECTION, OnboardingMode.FIRST_RUN)
         )
-        assertEquals(OnboardingStep.HOME_ROLE, afterAccessibility?.step)
+        assertEquals(OnboardingStep.HOME_ROLE, afterFocus?.step)
+    }
+
+    @Test
+    fun `no onboarding step is an accessibility step`() {
+        assertTrue(OnboardingStep.entries.none { it.name.contains("ACCESSIBILITY") })
     }
 
     @Test
     fun `step numbers are one based and cover the whole flow`() {
         assertEquals(1, OnboardingFlow.stepNumber(OnboardingStep.WELCOME))
-        assertEquals(5, OnboardingFlow.stepNumber(OnboardingStep.ACCESSIBILITY))
-        assertEquals(7, OnboardingFlow.stepNumber(OnboardingStep.COMPLETE))
+        assertEquals(4, OnboardingFlow.stepNumber(OnboardingStep.FOCUS_PROTECTION))
+        assertEquals(5, OnboardingFlow.stepNumber(OnboardingStep.HOME_ROLE))
+        assertEquals(6, OnboardingFlow.stepNumber(OnboardingStep.COMPLETE))
     }
 
     @Test

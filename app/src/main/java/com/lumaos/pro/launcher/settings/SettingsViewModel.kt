@@ -15,7 +15,6 @@ import com.lumaos.pro.launcher.core.model.ComponentKey
 import com.lumaos.pro.launcher.context.ContextAppSuggestions
 import com.lumaos.pro.launcher.context.ContextEngine
 import com.lumaos.pro.launcher.context.ContextProfile
-import com.lumaos.pro.launcher.context.FocusAccess
 import com.lumaos.pro.launcher.context.ManualOverride
 import com.lumaos.pro.launcher.context.ProfileSchedule
 import com.lumaos.pro.launcher.core.util.RoleHelper
@@ -24,6 +23,13 @@ import com.lumaos.pro.launcher.core.util.RefreshCoalescer
 import com.lumaos.pro.launcher.diagnostics.DiagnosticsHistory
 import com.lumaos.pro.launcher.diagnostics.OptimizationEvent
 import com.lumaos.pro.launcher.diagnostics.StartupStats
+import com.lumaos.pro.launcher.focus.CustomFocusMode
+import com.lumaos.pro.launcher.focus.FocusMode
+import com.lumaos.pro.launcher.focus.FocusModeConfig
+import com.lumaos.pro.launcher.focus.FocusNotifications
+import com.lumaos.pro.launcher.focus.FocusPermissions
+import com.lumaos.pro.launcher.focus.FocusSessionManager
+import com.lumaos.pro.launcher.focus.FocusUsageAccess
 import com.lumaos.pro.launcher.intelligence.DeviceCapability
 import com.lumaos.pro.launcher.intelligence.IntelligenceState
 import com.lumaos.pro.launcher.effects.EffectsPreference
@@ -572,28 +578,150 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         StudioPreviewIcons(homeKeys.mapNotNull(::render), dockKeys.mapNotNull(::render))
     }
 
+    fun setFocusUnlockMinutes(minutes: Int) {
+        viewModelScope.launch { prefs.setFocusUnlockMinutes(minutes) }
+    }
+
+    // --- Focus Protection sessions --------------------------------------------
+
+    /** What Android currently allows for Focus Protection's optional extras; re-read on resume. */
+    data class FocusPermissionState(
+        val notificationsAllowed: Boolean = false,
+        val usageAccessGranted: Boolean = false
+    )
+
+    private val _focusPermissions = MutableStateFlow(FocusPermissionState())
+    val focusPermissions: StateFlow<FocusPermissionState> = _focusPermissions.asStateFlow()
+
+    /** Set when the user confirmed the Usage Access explanation and was sent to Android Settings. */
+    private var usageSummaryRequested = false
+
+    private val _focusUsage = MutableStateFlow<Map<String, Long>?>(null)
+    /** Today's foreground time for the selected mode's planned apps; null when unavailable. */
+    val focusUsage: StateFlow<Map<String, Long>?> = _focusUsage.asStateFlow()
+
+    /**
+     * Re-reads notification and Usage Access state. Android emits nothing when
+     * either changes in system settings, so Settings calls this on every resume.
+     * Usage summary is switched on only if the user asked for it *and* granted
+     * access; reminders are switched off if notifications are no longer allowed.
+     */
+    fun refreshFocusPermissions() {
+        val app = getApplication<Application>()
+        val state = FocusPermissionState(
+            notificationsAllowed = FocusNotifications.allowed(app),
+            usageAccessGranted = FocusUsageAccess.granted(app)
+        )
+        _focusPermissions.value = state
+        viewModelScope.launch {
+            val requested = usageSummaryRequested
+            usageSummaryRequested = false
+            val changes = FocusPermissions.reconcile(
+                remindersOn = prefs.focusRemindersEnabled.first(),
+                usageOn = prefs.focusUsageSummaryEnabled.first(),
+                usageRequested = requested,
+                notificationsAllowed = state.notificationsAllowed,
+                usageGranted = state.usageAccessGranted
+            )
+            changes.usageSummaryEnabled?.let { prefs.setFocusUsageSummaryEnabled(it) }
+            changes.remindersEnabled?.let { prefs.setFocusRemindersEnabled(it) }
+            if (changes.cancelNotifications) FocusNotifications.cancelAll(app)
+            // Catches a session that finished while Settings was closed.
+            FocusSessionManager.evaluate(app, prefs)
+        }
+    }
+
+    fun markUsageSummaryRequested() {
+        usageSummaryRequested = true
+    }
+
+    fun setFocusUsageSummaryEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            prefs.setFocusUsageSummaryEnabled(enabled)
+            if (!enabled) _focusUsage.value = null
+        }
+    }
+
+    /** Result of the notification request (or true when no request was needed). */
+    fun onFocusRemindersPermission(granted: Boolean) {
+        val app = getApplication<Application>()
+        val allowed = FocusNotifications.allowed(app)
+        _focusPermissions.value = _focusPermissions.value.copy(notificationsAllowed = allowed)
+        viewModelScope.launch {
+            prefs.setFocusRemindersEnabled(FocusPermissions.remindersAfterRequest(granted, allowed))
+        }
+    }
+
+    fun disableFocusReminders() {
+        val app = getApplication<Application>()
+        viewModelScope.launch {
+            prefs.setFocusRemindersEnabled(false)
+            FocusNotifications.cancelAll(app)
+        }
+    }
+
+    fun startFocus(mode: FocusMode) {
+        viewModelScope.launch { FocusSessionManager.startBuiltIn(getApplication(), prefs, mode) }
+    }
+
+    fun startCustomFocus(id: String) {
+        viewModelScope.launch { FocusSessionManager.startCustom(getApplication(), prefs, id) }
+    }
+
+    fun pauseFocus() { viewModelScope.launch { FocusSessionManager.pause(getApplication(), prefs) } }
+    fun resumeFocus() { viewModelScope.launch { FocusSessionManager.resume(getApplication(), prefs) } }
+    fun stopFocus() { viewModelScope.launch { FocusSessionManager.stop(getApplication(), prefs) } }
+    fun evaluateFocus() { viewModelScope.launch { FocusSessionManager.evaluate(getApplication(), prefs) } }
+
+    fun setFocusModeConfig(mode: FocusMode, config: FocusModeConfig) {
+        viewModelScope.launch { prefs.setFocusModeConfig(mode, config) }
+    }
+
+    /** Creates a custom mode with a fresh id; returns the id, or null when the limit is reached. */
+    suspend fun createCustomFocusMode(name: String): String? {
+        val id = CustomFocusMode.ID_PREFIX + java.util.UUID.randomUUID().toString().take(8)
+        val mode = CustomFocusMode(id = id, name = CustomFocusMode.cleanName(name, "Custom"))
+        return id.takeIf { prefs.upsertCustomFocusMode(mode) }
+    }
+
+    fun saveCustomFocusMode(mode: CustomFocusMode) {
+        viewModelScope.launch { prefs.upsertCustomFocusMode(mode) }
+    }
+
+    fun deleteCustomFocusMode(id: String) {
+        viewModelScope.launch { prefs.deleteCustomFocusMode(id) }
+    }
+
+    fun clearFocusHistory() {
+        viewModelScope.launch { prefs.clearFocusHistory() }
+    }
+
+    /**
+     * Loads today's foreground time for [packages] from Android's usage
+     * history. Runs only when the user opened Settings with the summary on;
+     * the result is held in memory for display and never stored.
+     */
+    fun refreshFocusUsage(packages: Set<String>) {
+        val app = getApplication<Application>()
+        viewModelScope.launch {
+            if (!FocusPermissions.mayReadUsage(prefs.focusUsageSummaryEnabled.first(), FocusUsageAccess.granted(app), packages.isNotEmpty())) {
+                _focusUsage.value = null
+                return@launch
+            }
+            val zone = java.time.ZoneId.systemDefault()
+            val start = java.time.LocalDate.now(zone).atStartOfDay(zone).toInstant().toEpochMilli()
+            _focusUsage.value = withContext(Dispatchers.IO) {
+                FocusUsageAccess.foregroundMillis(app, packages, start, System.currentTimeMillis())
+            }
+        }
+    }
+
     /**
      * Re-reads the Home role.
      *
      * Cannot be a Flow: the system does not emit anything when the default
      * launcher changes, so the only correct approach is to re-resolve on resume.
      */
-    /**
-     * Whether Android currently reports the Focus accessibility grant.
-     * Refreshed every time Settings appears (the system emits nothing when
-     * the user toggles the switch), following the role-status pattern.
-     */
-    private val _focusServiceOn = MutableStateFlow(false)
-    val focusServiceOn: StateFlow<Boolean> = _focusServiceOn.asStateFlow()
-
-    fun refreshFocusService() {
-        _focusServiceOn.value = FocusAccess.isGranted(getApplication())
-    }
-
-    fun setFocusUnlockMinutes(minutes: Int) {
-        viewModelScope.launch { prefs.setFocusUnlockMinutes(minutes) }
-    }
-
     fun refreshRoleStatus() {
         val context = getApplication<Application>()
         val current = RoleHelper.defaultHomePackage(context)

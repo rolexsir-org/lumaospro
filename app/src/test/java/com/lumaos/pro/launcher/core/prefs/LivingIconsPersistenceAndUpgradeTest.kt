@@ -222,8 +222,10 @@ class LivingIconsPersistenceAndUpgradeTest {
         // Onboarding must never intercept HOME intents
         val onboardingSection = xml.substringAfter("OnboardingActivity").substringBefore("</activity>", "")
         assertFalse(onboardingSection.contains("android.intent.category.HOME"))
-        // No deceptive DeviceAdminReceiver; FocusAccessibilityService is the only declared accessibility service
+        // No deceptive DeviceAdminReceiver and no accessibility service of any kind
         assertFalse(xml.contains("android.app.action.DEVICE_ADMIN_ENABLED"))
-        assertTrue(xml.contains("android:name=\".context.FocusAccessibilityService\""))
+        assertFalse(xml.contains("android.accessibilityservice"))
+        assertFalse(xml.contains("BIND_ACCESSIBILITY_SERVICE"))
+        assertFalse(xml.contains("FocusAccessibilityService"))
     }
 }

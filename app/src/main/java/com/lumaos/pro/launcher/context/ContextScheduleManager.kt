@@ -119,15 +119,31 @@ class ContextScheduleReceiver : android.content.BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) = refreshAsync(context, goAsync())
 }
 
-/** Rebuilds the alarm after boot or a wall-clock / timezone adjustment. */
+/**
+ * Rebuilds the context and Focus Protection alarms after boot or a wall-clock
+ * / timezone adjustment. Schedules are local wall-clock times, so both are
+ * re-resolved in the new zone.
+ */
 class ContextBootReceiver : android.content.BroadcastReceiver() {
-    override fun onReceive(context: Context, intent: Intent?) = refreshAsync(context, goAsync())
+    override fun onReceive(context: Context, intent: Intent?) = refreshAsync(context, goAsync(), includeFocus = true)
 }
 
-private fun refreshAsync(context: Context, pending: android.content.BroadcastReceiver.PendingResult) {
+private fun refreshAsync(
+    context: Context,
+    pending: android.content.BroadcastReceiver.PendingResult,
+    includeFocus: Boolean = false
+) {
     kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
         try {
-            ContextScheduleManager.refresh(context.applicationContext, LumaPrefs.create(context))
+            val prefs = LumaPrefs.create(context)
+            try {
+                ContextScheduleManager.refresh(context.applicationContext, prefs)
+            } finally {
+                if (includeFocus) {
+                    runCatching { com.lumaos.pro.launcher.focus.FocusSessionManager.evaluate(context.applicationContext, prefs) }
+                        .onFailure { com.lumaos.pro.launcher.core.util.LumaLog.e("Focus Protection re-arm failed", it) }
+                }
+            }
         } finally {
             pending.finish()
         }

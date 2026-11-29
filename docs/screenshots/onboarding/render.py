@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Static design renderings of the seven onboarding steps.
+"""Static design renderings of the six onboarding steps.
 
 Every visible string is read from the app's own values/*.xml at render time, so
 the artwork cannot drift from the shipped copy. Layout follows the Compose
@@ -12,6 +12,8 @@ from PIL import Image, ImageDraw, ImageFont
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..', '..'))
 OUT = os.path.join(ROOT, 'docs/screenshots/onboarding')
+
+STEPS = 6  # OnboardingStep.entries.size
 
 # ---- strings -------------------------------------------------------------
 STR = {}
@@ -222,12 +224,12 @@ class Screen:
         if back:
             self.txt(28, y + 25, '‹  ' + T('onboarding_back'), 12.5, INK, True)
         self.txt(108, y + 14, T('onboarding_title'), 17, INK, True)
-        self.txt(108, y + 38, 'Step %d of 7' % step, 11.5, MUTED)
+        self.txt(108, y + 38, 'Step %d of %d' % (step, STEPS), 11.5, MUTED)
 
     def progress(self, step):
         x, y = M, 106
-        seg = (W - 2 * M - 6 * 6) / 7.0
-        for i in range(7):
+        seg = (W - 2 * M - (STEPS - 1) * 6) / float(STEPS)
+        for i in range(STEPS):
             bx = x + i * (seg + 6)
             self.d.rounded_rectangle([bx * S, y * S, (bx + seg) * S, (y + 4) * S], radius=2 * S,
                                      fill=ACCENT if i < step else TRACK)
@@ -272,7 +274,7 @@ def welcome():
     s.para(T('onboarding_time_note'), 11.5, MUTED, gap=14)
     s.primary(T('onboarding_start'))
     s.secondary(T('onboarding_skip_tour'))
-    s.finish('01-welcome.png', 'Step 1 of 7 · Welcome')
+    s.finish('01-welcome.png', 'Step 1 of 6 · Welcome')
 
 def gestures():
     s = Screen(2)
@@ -285,7 +287,7 @@ def gestures():
     s.para(T('onboarding_gestures_note'), 11.5, MUTED, gap=14)
     s.primary(T('onboarding_continue'))
     s.secondary(T('onboarding_skip_tour'))
-    s.finish('02-gestures.png', 'Step 2 of 7 · Gestures')
+    s.finish('02-gestures.png', 'Step 2 of 6 · Gestures')
 
 def personalize():
     s = Screen(3)
@@ -316,53 +318,36 @@ def personalize():
            inner_button=T('onboarding_open_studio'))
     s.primary(T('onboarding_continue'))
     s.secondary(T('onboarding_skip_tour'))
-    s.finish('03-personalize.png', 'Step 3 of 7 · Personalize')
+    s.finish('03-personalize.png', 'Step 3 of 6 · Personalize')
 
 def focus():
     s = Screen(4)
     s.heading(T('onboarding_focus_title'), T('onboarding_focus_subtitle'))
     s.card(T('onboarding_focus_layers_title'), points=[
         (T('onboarding_focus_layer1_title'), T('onboarding_focus_layer1_body')),
-        (T('onboarding_focus_layer2_title'), T('onboarding_focus_layer2_body'))])
+        (T('onboarding_focus_layer2_title'), T('onboarding_focus_layer2_body')),
+        (T('onboarding_focus_layer3_title'), T('onboarding_focus_layer3_body'))])
     s.card(T('onboarding_focus_optional_title'), body=T('onboarding_focus_optional_body'))
     s.primary(T('onboarding_continue'))
     s.secondary(T('onboarding_skip_tour'))
-    s.finish('04-focus-protection.png', 'Step 4 of 7 · Focus Protection')
-
-def accessibility():
-    s = Screen(5)
-    s.heading(T('onboarding_accessibility_title'), T('onboarding_accessibility_subtitle'))
-    s.card(T('focus_access_status_title'), subtitle=T('focus_access_status_needs_disclosure'),
-           body=T('focus_access_not_answered'))
-    for title, body in [
-        ('focus_access_why_title', 'focus_access_why_body'),
-        ('focus_access_how_title', 'focus_access_how_body'),
-        ('focus_access_reads_title', 'focus_access_reads_body'),
-        ('focus_access_stores_title', 'focus_access_stores_body'),
-        ('focus_access_control_title', 'focus_access_control_body')]:
-        s.card(T(title), body=T(body))
-    s.primary(T('focus_access_agree'))
-    s.secondary(T('focus_access_decline'))
-    s.para(T('focus_access_decline_note'), 10.5, MUTED, gap=12)
-    s.secondary(T('onboarding_skip_for_now'))
-    s.finish('05-accessibility.png', 'Step 5 of 7 · Accessibility disclosure (content continues below the fold)')
+    s.finish('04-focus-protection.png', 'Step 4 of 6 · Focus Protection')
 
 def home_role():
-    s = Screen(6)
+    s = Screen(5)
     s.heading(T('onboarding_home_title'), T('onboarding_home_role_explainer'))
     s.card(T('onboarding_home_status_title'), subtitle=T('onboarding_home_status_pending'),
            body=T('onboarding_home_status_pending_body'))
     s.primary(T('onboarding_set_default'))
     s.secondary(T('onboarding_skip'))
-    s.finish('06-home-role.png', 'Step 6 of 7 · Default launcher')
+    s.finish('05-home-role.png', 'Step 5 of 6 · Default launcher')
 
 def complete():
-    s = Screen(7)
+    s = Screen(6)
     s.heading(T('onboarding_complete_title'), T('onboarding_complete_subtitle'))
     s.card(T('onboarding_complete_setup_title'), bullets=[
         T('onboarding_complete_home_done'), T('onboarding_complete_settings_hint')])
     s.para(T('onboarding_complete_replay_hint'), 11, MUTED, gap=14)
     s.primary(T('onboarding_enter_home'))
-    s.finish('07-complete.png', 'Step 7 of 7 · Complete')
+    s.finish('06-complete.png', 'Step 6 of 6 · Complete')
 
-welcome(); gestures(); personalize(); focus(); accessibility(); home_role(); complete()
+welcome(); gestures(); personalize(); focus(); home_role(); complete()

@@ -37,7 +37,9 @@ is optional and read-only. If granted, the Calendar widget reads the next
 visible event and displays it to the Android widget host. The Screen Time
 widget requires the separate Android Usage Access grant; it reads device usage
 on-device and displays only a duration. Neither widget persists these readings
-in LumaOS storage; the Android widget host may cache the displayed result.
+in LumaOS storage; the Android widget host may cache the displayed result. The
+same Usage Access grant also serves the optional Focus Protection usage summary
+described below.
 
 If configured, the Weather widget sends the latitude and longitude you enter to
 [Open-Meteo](https://open-meteo.com/) over HTTPS for weather updates. It does not
@@ -123,44 +125,41 @@ protects are documented in the repository at `docs/VAULT.md` and
 marketing claim before release; the Vault does not claim absolute protection
 against a party who controls the device.
 
-## Optional accessibility access (Focus Protection)
+## Focus Protection
 
-Focus Protection blocks chosen apps during Work and Study sessions. Blocking
-launches made from LumaOS Pro needs no permission at all. Extending that to apps
-opened from notifications, Recents or other apps needs Android's accessibility
-access, which is **off by default** and can only be switched on by you in system
-settings.
+Focus Protection is a set of session timers, schedules and progress records for
+Study, Work, Sleep and custom modes. **LumaOS Pro does not use an accessibility
+service** and does not observe, detect or block other apps.
 
-- **You are asked first, in the app.** A full-screen disclosure explains why the
-  access is needed, how it helps Focus Protection, what is read, and what is
-  stored or shared. It offers explicit **Agree** and **Decline** actions, and
-  Android's settings screen is opened only after you agree. Declining changes
-  nothing else in the app.
-- **Consent is stored separately from the Android permission.** Your answer is
-  kept on this device with the version of the disclosure you answered. If you
-  enable the service directly in Android settings without answering the in-app
-  disclosure, the app does not act on it.
-- **What is accessed:** only the package name of the app that enters the
-  foreground, from Android's window-state-change events, and only while a Work
-  or Study session with restrictions is running. Window content retrieval,
-  gesture injection and key-event filtering are disabled in the service
-  configuration, so the app cannot read screens, text, passwords, messages or
-  keystrokes, and it never traverses another app's view tree.
-- **What is not done with it:** the package name is compared in memory with the
-  restriction list you configured. It is not logged, stored, or sent anywhere.
-  LumaOS Pro has no account, analytics, advertising SDK, server or internet
-  permission, so this information cannot leave your device and is not shared
-  with third parties.
-- **How to turn it off:** Android Settings → Accessibility → LumaOS Focus
-  Protection, or withdraw consent on the disclosure screen in LumaOS Pro.
-  Either action stops this enforcement immediately; all other features continue
-  to work. Consent is kept in the app's private settings and is not part of
-  LumaOS Pro's own backup file; if you have Android system backup enabled, app
-  settings may be included in it.
+- **What is stored, on this device only:** your mode settings (session length,
+  reminder intervals, whether a schedule starts a session), your custom modes
+  (name, length, schedule and the list of apps you chose to plan around), the
+  running session's start time, pauses and planned length, and a history of up
+  to 60 finished sessions (mode, start and end time, focused time, completed or
+  ended early). None of this is uploaded or shared. You can clear the history
+  in Settings → Advanced → Focus Protection. Mode settings and custom modes are
+  part of LumaOS Pro's own backup file; the running session and the history
+  are not. Android system backup, if enabled, may include app settings.
+- **Pausing apps opened from LumaOS Pro:** in Work and Study you can choose apps
+  that show a pause screen when they are opened *from LumaOS Pro*. Apps opened
+  from notifications, Recents, other apps or another launcher are not affected
+  and are not monitored.
+- **Optional reminders:** if you turn reminders on, the app posts its own
+  notifications (session timer, break or check-in reminders, bedtime reminder,
+  completion). On Android 13 and later Android asks you to allow notifications
+  first; if you refuse, sessions still run and are recorded without them.
+- **Optional usage summary:** if you turn it on and grant Android's Usage Access
+  in system settings, the app reads Android's usage history for the apps a mode
+  plans around, only while you view the Focus Protection screen, to show how
+  long they were in the foreground today. The result is displayed on screen
+  only; it is not stored, uploaded or used to block anything. You can turn it
+  off in the app or revoke Usage Access in Android Settings at any time.
+- **Never accessed for Focus Protection:** screen content, text you type,
+  messages, notification content, or which app is currently in the foreground.
 
-The exact inventory and the limits of this feature are documented in the
-repository at `docs/ACCESSIBILITY_DISCLOSURE.md` and
-`docs/FOCUS_ENFORCEMENT.md`.
+Earlier versions offered an optional accessibility-based feature. It has been
+removed; on upgrade the app deletes the consent record that feature stored.
+The design is documented in the repository at `docs/FOCUS_PROTECTION.md`.
 
 ## Optional voice commands
 
@@ -194,10 +193,10 @@ terms.
 
 ## Retention and deletion
 
-Launcher settings, imported photo copies, and diagnostics remain in the app's
+Launcher settings, Focus Protection session history, imported photo copies, and diagnostics remain in the app's
 private device storage until the user changes or clears them, clears the app's
-storage in Android Settings, or uninstalls the app. The app provides an in-app control to clear
-launch history. Android-managed backups may remain subject to the user's backup
+storage in Android Settings, or uninstalls the app. The app provides in-app controls to clear
+launch history and Focus Protection session history. Android-managed backups may remain subject to the user's backup
 settings and Google's/device maker's retention rules; manage or delete those
 through the relevant system account or device settings.
 
