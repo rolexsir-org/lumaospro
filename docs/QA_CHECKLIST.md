@@ -75,7 +75,7 @@ declared resource table with 0 unresolved (the only matches outside it are
 framework `android.R.string.cancel`, `android.R.id.copy` and `android.R.id.cut`).
 The pure Kotlin token layer was previously compiled with standalone `kotlinc`
 2.2.21 and 242 JVM-only tests passed under a JUnit shim at that time; the suite
-has since grown to 1007 `@Test` methods across 124 test sources, and that older
+has since grown to 1104 `@Test` methods across 136 test sources, and that older
 shim run is **not** a current result.
 
 Not performed here, and never performed in this workspace: Gradle Kotlin

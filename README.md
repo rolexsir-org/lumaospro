@@ -252,6 +252,11 @@ com.lumaos.pro.launcher
 │   ├── prefs/       LumaPrefs — DataStore, every setting
 │   ├── model/       ComponentKey
 │   └── util/
+├── context/         ContextProfile, ContextEngine, ContextScheduleManager (+ boot/
+│                    schedule receivers), FocusEnforcement (launch pause, unlock)
+├── focus/           Focus Protection sessions — FocusSession, FocusPlanner,
+│                    FocusSessionManager (+ FocusAlarmReceiver), FocusNotifications,
+│                    FocusPermissions, FocusUsage(+Access). See docs/FOCUS_PROTECTION.md.
 ├── launcher/        HomeActivity, LauncherViewModel, adapters, IconLoader
 │   ├── model/       HomeItem, HomeLayout, HomeLayoutOps, HomeLayoutCodec, GestureAction
 │   └── view/        AlphaIndexView, FolderIconDrawable
@@ -393,7 +398,8 @@ Study, then Personal. Context selection and all schedule/layout/visibility data
 remain on-device. Optional voice commands use Android's installed recognition
 activity to switch profiles or open apps; LumaOS Pro does not retain transcripts.
 
-**Focus Protection** (Settings → Advanced → Focus Protection) adds Study,
+**Focus Protection** (Settings → Advanced → *Show advanced settings* → Focus
+Protection) adds Study,
 Work, Sleep and up to four Custom modes with session timers (pause, resume,
 end early, completion), schedules, optional break/check-in and bedtime
 reminders, and on-device progress and history that survive restarts and
