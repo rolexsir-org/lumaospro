@@ -1,6 +1,6 @@
 # First-run onboarding and the "Getting started" tour
 
-LumaOS Pro has a seven-step first-run walkthrough and the same flow is
+LumaOS Pro has a six-step first-run walkthrough and the same flow is
 replayable from **Settings → Getting started**. It is built on the onboarding
 activity that already existed; no launcher surface, database schema, preference
 key or Focus Protection rule was rebuilt.
@@ -14,30 +14,30 @@ same screens again over the user's current settings.
 
 | File | Role |
 | --- | --- |
-| `onboarding/OnboardingFlow.kt` | The seven steps, forward/back navigation and the skip rule. Pure Kotlin, unit tested. |
+| `onboarding/OnboardingFlow.kt` | The six steps, forward/back navigation and the skip rule. Pure Kotlin, unit tested. |
 | `onboarding/OnboardingScreens.kt` | The step composables and the shared shell (progress, back, one scroll column). |
-| `onboarding/OnboardingActivity.kt` | State owner: step, Home role, accessibility consent, persistence, system-settings hand-offs. |
+| `onboarding/OnboardingActivity.kt` | State owner: step, Home role, persistence, system-settings hand-offs. |
 | `core/util/OnboardingEligibility.kt` | Launch gate: first installation only, never for an updated install. Pure Kotlin, unit tested. |
 | `launcher/HomeActivity.kt` | `maybeLaunchOnboarding()` calls the gate; the existing `onboardingLaunchInFlight` guard and result contract are unchanged. |
 | `settings/SettingsScreen.kt`, `settings/SettingsActivity.kt` | "Getting started → Replay the tour" entry point. |
-| `context/FocusAccessDisclosureScreen.kt` | The disclosure body is now a reusable `FocusAccessDisclosureContent`; the standalone screen and onboarding step 5 render the *same* text and actions. |
 | `settings/GestureLabels.kt` | Gesture names shared by Settings and step 2, so the tour can print live bindings. |
 
-## The seven steps
+## The six steps
 
 | # | Step | What the user sees | Optional |
 | --- | --- | --- | --- |
 | 1 | `WELCOME` | App icon, "LumaOS Pro", the one-line promise, three real capability points and the tour controls. | No (leaving it completes onboarding) |
 | 2 | `GESTURES` | The **current** gesture bindings, read from `LumaPrefs.gesture(...)` and rendered with the same labels as Settings → Gestures. | Yes |
 | 3 | `PERSONALIZE` | Real Living Icons from this install's renderer, the three `ExperienceProfile` cards (each writes through `applyExperienceProfile`), and a button that opens Theme Studio. | Yes |
-| 4 | `FOCUS_PROTECTION` | What launcher blocking does today and what the optional stronger layer adds. Nothing is toggled or requested on this screen. | Yes |
-| 5 | `ACCESSIBILITY` | The prominent disclosure, with explicit **Agree** and **Decline**, plus manage/withdraw when a decision exists. | Yes |
-| 6 | `HOME_ROLE` | The Home-role explanation and the real `RoleHelper` request; status is re-read from Android. | No |
-| 7 | `COMPLETE` | Setup summary and "Enter LumaOS Pro". | No |
+| 4 | `FOCUS_PROTECTION` | Three points: sessions and schedules (timers, breaks, on-device progress), built-in sessions switching LumaOS Pro to that context, and the launch pause for apps opened from LumaOS Pro. States plainly that other apps are not monitored or blocked, and that reminders and the usage summary stay off until turned on in Settings. Nothing is toggled or requested on this screen. | Yes |
+| 5 | `HOME_ROLE` | The Home-role explanation and the real `RoleHelper` request; status is re-read from Android. | No |
+| 6 | `COMPLETE` | Setup summary and "Enter LumaOS Pro". | No |
 
-Steps 2–5 can be skipped, and the welcome screen offers the same escape. Skipping
+Steps 2–4 can be skipped, and the welcome screen offers the same escape. Skipping
 never skips the Home-role question: "skip the rest of the tour" always lands on
-step 6. Back from step 1 leaves onboarding and records completion, which is the
+step 5. The former accessibility step was removed together with the
+accessibility service (see [`FOCUS_PROTECTION.md`](FOCUS_PROTECTION.md)).
+Back from step 1 leaves onboarding and records completion, which is the
 pre-existing behaviour.
 
 ## Persistence and launch rules
@@ -51,7 +51,7 @@ pre-existing behaviour.
   update is never walked through setup; the flag is set so a later Home-role
   change cannot bring the tour back. The tour stays available on demand from
   Settings.
-- **Never repeated on normal launches.** Reaching step 7, pressing back out of
+- **Never repeated on normal launches.** Reaching step 6, pressing back out of
   step 1, or requesting the Home role writes `onboarding_done = true`. The
   launcher only re-checks the flag; it never launches onboarding again once it
   is true.
@@ -65,25 +65,6 @@ pre-existing behaviour.
   To exercise a first run on a test device, uninstall the app (or use a device
   that never had it) rather than only clearing storage.
 
-## Accessibility consent in step 5
-
-Step 5 is not a second disclosure. It renders `FocusAccessDisclosureContent`,
-the same composable the standalone `FocusAccessDisclosureActivity` uses, so the
-wording and the Agree/Decline actions cannot drift between the two surfaces.
-
-- No accessibility screen is opened from onboarding without an explicit Agree.
-- Agree persists a `FocusAccessConsentRecord` first, then opens Android's
-  accessibility settings only if the grant is not already present.
-- Decline is persisted and the step advances to the Home-role question. Layer 1
-  (launcher interception) is unaffected.
-- "Skip for now" advances without any consent and without touching the system
-  permission.
-- On return to the activity, the grant is re-read from `Settings.Secure`, so a
-  revocation shows as "awaiting permission", never as active.
-
-The complete data flow, and the facts the disclosure is derived from, are in
-[`ACCESSIBILITY_DISCLOSURE.md`](ACCESSIBILITY_DISCLOSURE.md).
-
 ## Design, responsiveness and accessibility
 
 - One vertical scroll column per screen; no nested scrolling. Every step is
@@ -91,7 +72,7 @@ The complete data flow, and the facts the disclosure is derived from, are in
 - Content is capped at 520 dp and centred, so tablets and foldables do not get
   full-width line lengths; the background and safe-drawing insets come from the
   same `theme.colors` and `WindowInsets.safeDrawing` as the rest of the app.
-- The progress indicator exposes a single content description ("Step 3 of 7").
+- The progress indicator exposes a single content description ("Step 3 of 6").
 - Profile choices expose `Role.RadioButton` and the selected state; each gesture
   row merges its label and binding into one announcement.
 - Buttons are the app's standard glass controls with a 52 dp minimum height, so
@@ -104,12 +85,11 @@ The complete data flow, and the facts the disclosure is derived from, are in
 | Requested scenario | Covered by |
 | --- | --- |
 | Fresh install | `OnboardingFlowTest` (starts at Welcome), `OnboardingEligibilityTest` (offered when not done, not default, not an upgrade), existing `HomeActivityRuntimeTest` onboarding launch test |
-| Onboarding completion | `OnboardingFlowTest` (7 steps, terminal final step), `OnboardingCompletionPrefsTest` (flag persists across a new DataStore instance) |
+| Onboarding completion | `OnboardingFlowTest` (6 steps, no accessibility step, terminal final step), `OnboardingCompletionPrefsTest` (flag persists across a new DataStore instance) |
 | Onboarding skip | `OnboardingFlowTest` (every tutorial step skips to the Home role; non-tutorial steps are no-ops) |
 | Relaunch after completion | `OnboardingCompletionPrefsTest`, `OnboardingEligibilityTest` (never offered again) |
 | Upgrade from an existing install | `OnboardingEligibilityTest` (updated install is not offered; completion is recorded implicitly) |
-| Accessibility consent and refusal | `FocusAccessConsentTest`, `FocusAccessDisclosureScreenTest`, `OnboardingScreenTest` (Agree and Decline reachable, Continue absent before an answer) |
-| Accessibility permission revocation | `FocusAccessConsentTest` (`uiState` becomes awaiting after revoke), `FocusAccessDisclosureScreenTest` |
+| Accessibility step removed | `OnboardingFlowTest` (no `ACCESSIBILITY` step), `NoAccessibilityServiceTest` |
 | Getting started replay | `OnboardingFlowTest` (replay mode), `OnboardingReplayIntentTest` (intent carries only the mode), `OnboardingScreenTest` (replay note) |
 | Default launcher setup | `OnboardingScreenTest` (pending vs. default Home-role states), `OnboardingEligibilityTest` |
 | Existing launcher regression suite | Unchanged test sources; no existing test needed a rename or a behaviour change |

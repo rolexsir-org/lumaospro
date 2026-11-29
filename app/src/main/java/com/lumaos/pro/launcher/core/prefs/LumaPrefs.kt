@@ -17,13 +17,19 @@ import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import com.lumaos.pro.launcher.core.util.LumaLog
 import com.lumaos.pro.launcher.context.ComponentKeySetCodec
 import com.lumaos.pro.launcher.context.ContextProfile
-import com.lumaos.pro.launcher.context.FocusAccessConsent
-import com.lumaos.pro.launcher.context.FocusAccessConsentRecord
 import com.lumaos.pro.launcher.context.FocusEnforcement
 import com.lumaos.pro.launcher.context.ManualOverride
 import com.lumaos.pro.launcher.context.ProfileSchedule
 import com.lumaos.pro.launcher.controls.ShadeModeState
 import com.lumaos.pro.launcher.core.model.ComponentKey
+import com.lumaos.pro.launcher.focus.ActiveFocusSession
+import com.lumaos.pro.launcher.focus.CustomFocusMode
+import com.lumaos.pro.launcher.focus.FocusCodec
+import com.lumaos.pro.launcher.focus.FocusMode
+import com.lumaos.pro.launcher.focus.FocusModeConfig
+import com.lumaos.pro.launcher.focus.FocusMutableState
+import com.lumaos.pro.launcher.focus.FocusPlannerState
+import com.lumaos.pro.launcher.focus.FocusSessionRecord
 import com.lumaos.pro.launcher.intelligence.ProfileId
 import com.lumaos.pro.launcher.launcher.model.HomeLayoutCodec
 import com.lumaos.pro.launcher.launcher.model.HomeLayoutOps
@@ -108,12 +114,27 @@ class LumaPrefs(private val dataStore: DataStore<Preferences>) {
         val FOCUS_UNLOCK_PROFILE = stringPreferencesKey("focus_unlock_profile")
         val FOCUS_UNLOCK_MINUTES = intPreferencesKey("focus_unlock_minutes")
 
-        // In-app disclosure consent for the optional accessibility grant. Deliberately
-        // separate keys from anything Android reports: the permission lives in
-        // Settings.Secure and is never written here.
-        val FOCUS_ACCESS_CONSENT_STATE = stringPreferencesKey("focus_access_consent_state")
-        val FOCUS_ACCESS_CONSENT_VERSION = intPreferencesKey("focus_access_consent_version")
-        val FOCUS_ACCESS_CONSENT_AT = longPreferencesKey("focus_access_consent_at")
+        // Focus Protection sessions. The running session, its history and the
+        // schedule/reminder markers are device-local activity data (never in
+        // LumaOS Pro's backup export); mode settings and custom modes are
+        // ordinary settings and are exported (see BackupCodec).
+        val FOCUS_ACTIVE_SESSION = stringPreferencesKey("focus_active_session")
+        val FOCUS_SESSION_HISTORY = stringPreferencesKey("focus_session_history")
+        val FOCUS_SCHEDULE_MARKERS = stringPreferencesKey("focus_schedule_markers")
+        val FOCUS_BEDTIME_REMINDED_FOR = longPreferencesKey("focus_bedtime_reminded_for")
+        val FOCUS_CUSTOM_MODES = stringPreferencesKey("focus_custom_modes")
+        val FOCUS_REMINDERS_ENABLED = booleanPreferencesKey("focus_reminders_enabled")
+        val FOCUS_USAGE_SUMMARY_ENABLED = booleanPreferencesKey("focus_usage_summary_enabled")
+
+        /**
+         * Keys of the removed accessibility-service consent record (1.6.x and
+         * earlier). Never read; deleted once by [removeLegacyFocusAccessConsent].
+         */
+        val LEGACY_FOCUS_ACCESS_CONSENT_KEYS: List<Preferences.Key<*>> = listOf(
+            stringPreferencesKey("focus_access_consent_state"),
+            intPreferencesKey("focus_access_consent_version"),
+            longPreferencesKey("focus_access_consent_at")
+        )
         val DND_MANAGED = booleanPreferencesKey("context_dnd_managed")
         val DND_RESTORE_FILTER = intPreferencesKey("context_dnd_restore_filter")
         val ONBOARDING_DONE = booleanPreferencesKey("onboarding_done")
@@ -975,47 +996,127 @@ class LumaPrefs(private val dataStore: DataStore<Preferences>) {
         write(Keys.FOCUS_UNLOCK_MINUTES, minutes.coerceIn(1, 60))
 
     /**
-     * The user's answer to the in-app accessibility disclosure.
-     *
-     * This is consent, not permission. It is recorded when the user presses
-     * Agree or Decline on [com.lumaos.pro.launcher.context.FocusAccessDisclosureActivity]
-     * and survives relaunch. Whether Android currently holds the grant is read
-     * separately by [com.lumaos.pro.launcher.context.FocusAccess.isGranted];
-     * nothing in this flow ever writes the system permission, and the
-     * permission being on does not create consent.
-     *
-     * Kept out of LumaOS Pro's own backup export (not in the
-     * [com.lumaos.pro.launcher.backup.BackupCodec] whitelist). Android's system
-     * backup may still copy the settings DataStore as a whole; a restored
-     * GRANTED record is only ever honoured after the user enables the service
-     * there in system settings, and a restored DECLINED record keeps stronger
-     * blocking off.
+     * Deletes the consent record of the removed accessibility service. LumaOS
+     * Pro no longer has an accessibility service, so the record means nothing;
+     * removing it keeps no trace of a grant flow that no longer exists.
+     * Idempotent and cheap: a no-op edit once the keys are gone.
      */
-    val focusAccessConsent: Flow<FocusAccessConsentRecord> = dataStore.data
-        .catch { e ->
-            if (e is IOException) {
-                LumaLog.e("Preferences read failed, falling back to defaults", e)
-                emit(emptyPreferences())
-            } else throw e
-        }
-        .map { p ->
-            FocusAccessConsentRecord(
-                state = FocusAccessConsent.parseState(p[Keys.FOCUS_ACCESS_CONSENT_STATE]),
-                disclosureVersion = p[Keys.FOCUS_ACCESS_CONSENT_VERSION] ?: 0,
-                decidedAtMillis = p[Keys.FOCUS_ACCESS_CONSENT_AT] ?: 0L
-            )
-        }
+    suspend fun removeLegacyFocusAccessConsent() {
+        dataStore.edit { p -> Keys.LEGACY_FOCUS_ACCESS_CONSENT_KEYS.forEach { p.remove(it) } }
+    }
 
-    suspend fun setFocusAccessConsent(record: FocusAccessConsentRecord) {
-        dataStore.edit { p ->
-            p[Keys.FOCUS_ACCESS_CONSENT_STATE] = record.state.name
-            p[Keys.FOCUS_ACCESS_CONSENT_VERSION] = record.disclosureVersion
-            if (record.decidedAtMillis > 0L) {
-                p[Keys.FOCUS_ACCESS_CONSENT_AT] = record.decidedAtMillis
-            } else {
-                p.remove(Keys.FOCUS_ACCESS_CONSENT_AT)
-            }
+    // --- Focus Protection sessions ------------------------------------------
+
+    private fun focusModeConfigKey(mode: FocusMode) = stringPreferencesKey("focus_mode_config_${mode.name.lowercase()}")
+
+    private fun Preferences.focusPlannerState(): FocusPlannerState {
+        val configs = FocusMode.BUILT_IN.associateWith { FocusModeConfig.decode(this[focusModeConfigKey(it)], it) }
+        val schedules = FocusMode.BUILT_IN.associateWith { mode ->
+            val profile = mode.profile!!
+            ProfileSchedule.decode(this[scheduleKey(profile)], ProfileSchedule.defaults(profile))
         }
+        return FocusPlannerState(
+            session = FocusCodec.decodeSession(this[Keys.FOCUS_ACTIVE_SESSION]),
+            configs = configs,
+            customModes = FocusCodec.decodeCustomModes(this[Keys.FOCUS_CUSTOM_MODES]),
+            builtInSchedules = schedules,
+            scheduleMarkers = FocusCodec.decodeLongMap(this[Keys.FOCUS_SCHEDULE_MARKERS]),
+            bedtimeRemindedFor = this[Keys.FOCUS_BEDTIME_REMINDED_FOR] ?: 0L,
+            remindersEnabled = this[Keys.FOCUS_REMINDERS_ENABLED] ?: false
+        )
+    }
+
+    private val focusData: Flow<Preferences> = dataStore.data.catch { e ->
+        if (e is IOException) {
+            LumaLog.e("Preferences read failed, falling back to defaults", e)
+            emit(emptyPreferences())
+        } else throw e
+    }
+
+    /** One consistent snapshot of everything Focus Protection schedules from. */
+    val focusPlannerState: Flow<FocusPlannerState> = focusData.map { it.focusPlannerState() }
+
+    val focusSession: Flow<ActiveFocusSession?> =
+        readNullable(Keys.FOCUS_ACTIVE_SESSION).map { FocusCodec.decodeSession(it) }
+
+    val focusHistory: Flow<List<FocusSessionRecord>> =
+        readNullable(Keys.FOCUS_SESSION_HISTORY).map { FocusCodec.decodeHistory(it) }
+
+    val focusCustomModes: Flow<List<CustomFocusMode>> =
+        readNullable(Keys.FOCUS_CUSTOM_MODES).map { FocusCodec.decodeCustomModes(it) }
+
+    val focusModeConfigs: Flow<Map<FocusMode, FocusModeConfig>> =
+        focusData.map { p -> FocusMode.BUILT_IN.associateWith { FocusModeConfig.decode(p[focusModeConfigKey(it)], it) } }
+
+    suspend fun setFocusModeConfig(mode: FocusMode, config: FocusModeConfig) {
+        require(mode != FocusMode.CUSTOM) { "Custom modes keep their settings on CustomFocusMode" }
+        write(focusModeConfigKey(mode), FocusModeConfig.encode(FocusModeConfig.decode(FocusModeConfig.encode(config), mode)))
+    }
+
+    /** Opt-in session reminders and completion notices (requires notification permission on API 33+). */
+    val focusRemindersEnabled: Flow<Boolean> = read(Keys.FOCUS_REMINDERS_ENABLED) { false }
+    suspend fun setFocusRemindersEnabled(enabled: Boolean) = write(Keys.FOCUS_REMINDERS_ENABLED, enabled)
+
+    /** Opt-in usage summary (requires the user to grant Usage Access in Android Settings). */
+    val focusUsageSummaryEnabled: Flow<Boolean> = read(Keys.FOCUS_USAGE_SUMMARY_ENABLED) { false }
+    suspend fun setFocusUsageSummaryEnabled(enabled: Boolean) = write(Keys.FOCUS_USAGE_SUMMARY_ENABLED, enabled)
+
+    /**
+     * Applies [transform] to Focus Protection's mutable state inside one
+     * DataStore transaction, so a session that completes is cleared and
+     * appended to history in a single write: a crash between the two can
+     * never lose or duplicate a record. Returns the planner state the
+     * transform was given (before the change).
+     */
+    suspend fun editFocus(transform: (FocusPlannerState, FocusMutableState) -> FocusMutableState): FocusPlannerState {
+        lateinit var before: FocusPlannerState
+        dataStore.edit { p ->
+            before = p.focusPlannerState()
+            val current = FocusMutableState(
+                session = before.session,
+                history = FocusCodec.decodeHistory(p[Keys.FOCUS_SESSION_HISTORY]),
+                scheduleMarkers = before.scheduleMarkers,
+                bedtimeRemindedFor = before.bedtimeRemindedFor
+            )
+            val next = transform(before, current)
+            if (next == current) return@edit
+            putOrRemove(p, Keys.FOCUS_ACTIVE_SESSION, FocusCodec.encodeSession(next.session))
+            putOrRemove(p, Keys.FOCUS_SESSION_HISTORY, FocusCodec.encodeHistory(next.history).takeIf { next.history.isNotEmpty() })
+            // Markers only matter for schedules that still exist.
+            val liveKeys = FocusMode.BUILT_IN.map { it.name }.toSet() + before.customModes.map { it.id }
+            val markers = next.scheduleMarkers.filterKeys { it in liveKeys }
+            putOrRemove(p, Keys.FOCUS_SCHEDULE_MARKERS, FocusCodec.encodeLongMap(markers).takeIf { markers.isNotEmpty() })
+            putOrRemove(p, Keys.FOCUS_BEDTIME_REMINDED_FOR, next.bedtimeRemindedFor.takeIf { it > 0L })
+        }
+        return before
+    }
+
+    /** Insert or replace [mode] (matched by id); at most [CustomFocusMode.MAX_MODES]. Returns false when full. */
+    suspend fun upsertCustomFocusMode(mode: CustomFocusMode): Boolean {
+        var applied = false
+        dataStore.edit { p ->
+            val modes = FocusCodec.decodeCustomModes(p[Keys.FOCUS_CUSTOM_MODES]).toMutableList()
+            val index = modes.indexOfFirst { it.id == mode.id }
+            when {
+                index >= 0 -> { modes[index] = mode; applied = true }
+                modes.size < CustomFocusMode.MAX_MODES -> { modes += mode; applied = true }
+            }
+            if (applied) p[Keys.FOCUS_CUSTOM_MODES] = FocusCodec.encodeCustomModes(modes)
+        }
+        return applied
+    }
+
+    /** Deletes a custom mode. A running session of that mode keeps running under its saved label. */
+    suspend fun deleteCustomFocusMode(id: String) {
+        dataStore.edit { p ->
+            val modes = FocusCodec.decodeCustomModes(p[Keys.FOCUS_CUSTOM_MODES]).filterNot { it.id == id }
+            putOrRemove(p, Keys.FOCUS_CUSTOM_MODES, FocusCodec.encodeCustomModes(modes).takeIf { modes.isNotEmpty() })
+        }
+    }
+
+    /** Deletes the on-device session history. Settings, modes and a running session are untouched. */
+    suspend fun clearFocusHistory() {
+        dataStore.edit { p -> p.remove(Keys.FOCUS_SESSION_HISTORY) }
     }
 
     /**

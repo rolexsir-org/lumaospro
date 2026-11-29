@@ -84,6 +84,11 @@ class SettingsActivity : ComponentActivity() {
         lifecycleScope.launch { viewModel.prefs.setContextNotificationsEnabled(granted) }
     }
 
+    /** Focus Protection reminders: requested only when the user turns reminders on. */
+    private val focusReminderPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted -> viewModel.onFocusRemindersPermission(granted) }
+
     private val exportBackupLauncher = registerForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")
     ) { uri -> uri?.let(viewModel::exportBackup) }
@@ -205,6 +210,7 @@ class SettingsActivity : ComponentActivity() {
                                         RoleHelper.openHomeSettings(this@SettingsActivity)
                                     },
                                     onRequestNotifications = ::requestContextNotifications,
+                                    onRequestFocusReminders = ::requestFocusReminders,
                                     onExportBackup = {
                                         exportBackupLauncher.launch("lumaos-backup.json")
                                     },
@@ -259,7 +265,7 @@ class SettingsActivity : ComponentActivity() {
         viewModel.refreshHistory()
         viewModel.refreshContextDnd()
         viewModel.refreshIconPacks()
-        viewModel.refreshFocusService()
+        viewModel.refreshFocusPermissions()
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             lifecycleScope.launch { viewModel.prefs.setContextNotificationsEnabled(false) }
@@ -272,6 +278,16 @@ class SettingsActivity : ComponentActivity() {
             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         } else {
             lifecycleScope.launch { viewModel.prefs.setContextNotificationsEnabled(true) }
+        }
+    }
+
+    private fun requestFocusReminders() {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            focusReminderPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            // No runtime permission below API 33; app-level notifications may still be off.
+            viewModel.onFocusRemindersPermission(true)
         }
     }
 

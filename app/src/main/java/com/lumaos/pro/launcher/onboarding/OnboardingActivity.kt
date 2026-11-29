@@ -25,13 +25,8 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.lifecycleScope
 import com.lumaos.pro.launcher.R
-import com.lumaos.pro.launcher.context.FocusAccess
-import com.lumaos.pro.launcher.context.FocusAccessConsent
-import com.lumaos.pro.launcher.context.FocusAccessConsentFlow
-import com.lumaos.pro.launcher.context.FocusAccessConsentRecord
 import com.lumaos.pro.launcher.core.LumaApp
 import com.lumaos.pro.launcher.core.prefs.GestureKind
-import com.lumaos.pro.launcher.core.prefs.PrefsFocusAccessConsentStore
 import com.lumaos.pro.launcher.core.util.LumaLog
 import com.lumaos.pro.launcher.core.util.RoleHelper
 import com.lumaos.pro.launcher.icons.LivingIconId
@@ -45,21 +40,19 @@ import kotlinx.coroutines.withContext
 /**
  * First-run walkthrough and the replayable "Getting started" tour.
  *
- * Seven steps, defined once in [OnboardingFlow]: welcome, gestures,
- * personalisation, Focus Protection, the accessibility disclosure, the Home
- * role, and a completion screen. Steps 2–5 are optional and can be skipped;
- * the Home role is always offered, and the last screen always asks the user to
- * enter the launcher.
+ * Six steps, defined once in [OnboardingFlow]: welcome, gestures,
+ * personalisation, Focus Protection, the Home role, and a completion screen.
+ * Steps 2–4 are optional and can be skipped; the Home role is always offered,
+ * and the last screen always asks the user to enter the launcher.
  *
  * What this activity deliberately does *not* do:
  *
- *  - It never requests a runtime permission or an accessibility grant by
- *    itself. The accessibility step renders the same disclosure as Settings and
- *    only reaches Android's accessibility screen after an explicit Agree that
- *    has been written to DataStore.
+ *  - It never requests a runtime permission by itself. The Focus Protection
+ *    step only explains sessions; reminders and the optional usage summary
+ *    are switched on later, in Settings, by the user.
  *  - It never resets anything. Playing a profile writes appearance preferences
  *    through the same `applyExperienceProfile` call Settings uses; layouts,
- *    widgets, focus sessions and consent are untouched. A replay starts from
+ *    widgets and focus sessions are untouched. A replay starts from
  *    the user's current settings, not from defaults.
  *  - It never invents data. The gesture list is read from the live bindings,
  *    the Living Icons come from this install's icon renderer, and the Home-role
@@ -73,22 +66,18 @@ import kotlinx.coroutines.withContext
 class OnboardingActivity : ComponentActivity() {
 
     private val prefs by lazy { (application as LumaApp).core.prefs }
-    private val consentFlow by lazy { FocusAccessConsentFlow(PrefsFocusAccessConsentStore(prefs)) }
 
     private val mode: OnboardingMode by lazy {
         OnboardingMode.fromExtra(intent?.getStringExtra(EXTRA_MODE)) ?: OnboardingMode.FIRST_RUN
     }
 
     /** Current step; an activity field (not rememberSaveable) so callbacks that
-     *  arrive outside composition — role result, consent result — can navigate. */
+     *  arrive outside composition — the role result — can navigate. */
     private var step by mutableStateOf(OnboardingStep.WELCOME)
 
-    private var consent by mutableStateOf<FocusAccessConsentRecord>(FocusAccessConsent.NOT_ASKED)
-    private var permissionGranted by mutableStateOf(false)
     private var isDefaultHome by mutableStateOf(false)
 
     private var roleRequestInFlight = false
-    private var decisionInFlight = false
 
     private val roleLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -107,8 +96,6 @@ class OnboardingActivity : ComponentActivity() {
             ?.let { name -> OnboardingStep.entries.firstOrNull { it.name == name } }
             ?: OnboardingStep.WELCOME
         refreshRole()
-        refreshPermission()
-        refreshConsent()
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
@@ -196,18 +183,6 @@ class OnboardingActivity : ComponentActivity() {
                                 onContinue = { goTo(OnboardingFlow.next(state)?.step) },
                                 onSkipTour = { goTo(OnboardingFlow.skipTour(state).step) }
                             )
-                            OnboardingStep.ACCESSIBILITY -> AccessibilityStep(
-                                theme = theme,
-                                state = FocusAccessConsent.uiState(consent, permissionGranted),
-                                permissionGranted = permissionGranted,
-                                decidedAtMillis = consent.decidedAtMillis,
-                                onAgree = ::agree,
-                                onDecline = ::decline,
-                                onManage = ::openAccessibilitySettings,
-                                onWithdraw = ::withdraw,
-                                onContinue = { goTo(OnboardingFlow.next(state)?.step) },
-                                onSkipForNow = { goTo(OnboardingFlow.next(state)?.step) }
-                            )
                             OnboardingStep.HOME_ROLE -> HomeRoleStep(
                                 theme = theme,
                                 isDefaultHome = isDefaultHome,
@@ -233,31 +208,15 @@ class OnboardingActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        // Coming back from Android settings (Home role or accessibility) emits
-        // nothing, so every fact this flow displays is re-read here.
+        // Coming back from Android's Home settings emits nothing, so the
+        // role this flow displays is re-read here.
         refreshRole()
-        refreshPermission()
-        refreshConsent()
     }
 
     // ------------------------------------------------------------------ state
 
     private fun refreshRole() {
         isDefaultHome = RoleHelper.isDefaultLauncher(this)
-    }
-
-    private fun refreshPermission() {
-        permissionGranted = FocusAccess.isGranted(this)
-    }
-
-    private fun refreshConsent() {
-        lifecycleScope.launch {
-            consent = runCatching { consentFlow.read() }
-                .getOrElse {
-                    LumaLog.e("Could not read Focus access consent", it)
-                    FocusAccessConsent.NOT_ASKED
-                }
-        }
     }
 
     // ------------------------------------------------------------- navigation
@@ -283,78 +242,6 @@ class OnboardingActivity : ComponentActivity() {
             completeOnboardingAndFinish()
         }
     }
-
-    // --------------------------------------------------------- consent actions
-
-    private fun agree() {
-        if (decisionInFlight || isFinishing) return
-        decisionInFlight = true
-        lifecycleScope.launch {
-            val record = runCatching { consentFlow.agree() }.getOrNull()
-            decisionInFlight = false
-            if (record == null) {
-                Toast.makeText(this@OnboardingActivity, R.string.focus_access_save_failed, Toast.LENGTH_LONG).show()
-                return@launch
-            }
-            consent = record
-            refreshPermission()
-            if (permissionGranted) {
-                // The grant already exists; consent is now on record and the
-                // step re-renders as active. No detour through system settings.
-                Toast.makeText(
-                    this@OnboardingActivity,
-                    R.string.focus_access_consent_recorded,
-                    Toast.LENGTH_LONG
-                ).show()
-            } else {
-                openAccessibilitySettings()
-            }
-        }
-    }
-
-    private fun decline() {
-        if (decisionInFlight || isFinishing) return
-        decisionInFlight = true
-        lifecycleScope.launch {
-            val record = runCatching { consentFlow.decline() }.getOrNull()
-            decisionInFlight = false
-            if (record == null) {
-                Toast.makeText(this@OnboardingActivity, R.string.focus_access_save_failed, Toast.LENGTH_LONG).show()
-                return@launch
-            }
-            consent = record
-            Toast.makeText(
-                this@OnboardingActivity,
-                R.string.focus_access_declined_toast,
-                Toast.LENGTH_LONG
-            ).show()
-            // Declining is a complete answer. Move on to the Home-role step so
-            // the optional feature never blocks the required setup.
-            goTo(OnboardingFlow.next(OnboardingState(step, mode))?.step)
-        }
-    }
-
-    private fun withdraw() {
-        if (decisionInFlight || isFinishing) return
-        decisionInFlight = true
-        lifecycleScope.launch {
-            val record = runCatching { consentFlow.withdraw() }.getOrNull()
-            decisionInFlight = false
-            if (record == null) {
-                Toast.makeText(this@OnboardingActivity, R.string.focus_access_save_failed, Toast.LENGTH_LONG).show()
-                return@launch
-            }
-            consent = record
-            Toast.makeText(
-                this@OnboardingActivity,
-                R.string.focus_access_withdrawn_toast,
-                Toast.LENGTH_LONG
-            ).show()
-        }
-    }
-
-    /** The only route to Android's accessibility screen, and only after Agree. */
-    private fun openAccessibilitySettings() = FocusAccess.openSettings(this)
 
     // ----------------------------------------------------------- home role
 

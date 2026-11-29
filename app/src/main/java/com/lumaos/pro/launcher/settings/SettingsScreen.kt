@@ -66,9 +66,6 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.OutlinedTextField
 import com.lumaos.pro.launcher.context.ContextEngine
 import com.lumaos.pro.launcher.context.ContextProfile
-import com.lumaos.pro.launcher.context.FocusAccessConsent
-import com.lumaos.pro.launcher.context.FocusAccessDisclosureActivity
-import com.lumaos.pro.launcher.context.FocusAccessUiState
 import com.lumaos.pro.launcher.context.ProfileSchedule
 import com.lumaos.pro.launcher.core.apps.AppEntry
 import com.lumaos.pro.launcher.core.model.ComponentKey
@@ -99,6 +96,7 @@ fun SettingsRoot(
     onRequestHomeRole: () -> Unit,
     onOpenHomeSettings: () -> Unit,
     onRequestNotifications: () -> Unit,
+    onRequestFocusReminders: () -> Unit,
     onExportBackup: () -> Unit,
     onImportBackup: () -> Unit,
     onOpenStudio: () -> Unit,
@@ -167,7 +165,13 @@ fun SettingsRoot(
             }
             if (advancedOpen) {
                 Spacer(Modifier.height(12.dp))
-                CleanSection { ContextSection(viewModel, onRequestNotifications, openFocusProtection, focusRequester) }
+                CleanSection {
+                    Box(Modifier.bringIntoViewRequester(focusRequester)) {
+                        FocusProtectionSection(viewModel, onRequestFocusReminders)
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                CleanSection { ContextSection(viewModel, onRequestNotifications, openFocusProtection) }
                 LaunchedEffect(openFocusProtection) {
                     if (openFocusProtection) focusRequester.bringIntoView()
                 }
@@ -198,7 +202,7 @@ private fun CleanGroupTitle(resId: Int) {
 }
 
 @Composable
-private fun CleanRow(
+internal fun CleanRow(
     title: String,
     subtitle: String? = null,
     value: String? = null,
@@ -270,14 +274,14 @@ private fun CleanRow(
 }
 
 @Composable
-private fun CleanNavigationRow(title: String, subtitle: String? = null, onClick: () -> Unit) {
+internal fun CleanNavigationRow(title: String, subtitle: String? = null, onClick: () -> Unit) {
     CleanRow(title = title, subtitle = subtitle, onClick = onClick, trailing = {
         Text("›", color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f), fontSize = 18.sp)
     })
 }
 
 @Composable
-private fun CompactSwitchRow(
+internal fun CompactSwitchRow(
     title: String,
     checked: Boolean,
     subtitle: String? = null,
@@ -322,7 +326,7 @@ private fun CompactSwitchRow(
 }
 
 @Composable
-private fun ChoiceRowCompact(
+internal fun ChoiceRowCompact(
     label: String,
     selected: String,
     options: List<Pair<Any, String>>,
@@ -871,8 +875,7 @@ private fun PerformanceSection(viewModel: SettingsViewModel) {
 private fun ContextSection(
     viewModel: SettingsViewModel,
     onRequestNotifications: () -> Unit,
-    openFocusProtection: Boolean = false,
-    focusRequester: BringIntoViewRequester? = null
+    openFocusProtection: Boolean = false
 ) {
     val active by viewModel.prefs.activeContextProfile.collectAsState(ContextProfile.PERSONAL)
     val context = LocalContext.current
@@ -892,10 +895,6 @@ private fun ContextSection(
     val hiddenApps by viewModel.prefs.drawerHidden(target).collectAsState(emptySet())
     val focusOn by viewModel.prefs.focusEnabled(target).collectAsState(false)
     val restrictedApps by viewModel.prefs.focusRestricted(target).collectAsState(emptySet())
-    val focusServiceOn by viewModel.focusServiceOn.collectAsState()
-    val accessConsent by viewModel.prefs.focusAccessConsent.collectAsState(FocusAccessConsent.NOT_ASKED)
-    val accessState = FocusAccessConsent.uiState(accessConsent, focusServiceOn)
-    val isDefaultLauncher by viewModel.roleState.collectAsState()
     val unlockMinutes by viewModel.prefs.focusUnlockMinutes().collectAsState(5)
     var appsDialog by remember { mutableStateOf(false) }
     var focusDialog by remember { mutableStateOf(false) }
@@ -916,17 +915,6 @@ private fun ContextSection(
                     .putExtra(WallpaperActivity.EXTRA_TARGET_CONTEXT, target.name)
             )
         }.onFailure { Toast.makeText(context, R.string.screen_unavailable, Toast.LENGTH_LONG).show() }
-    }
-    // The accessibility grant can only be changed in system settings. This row
-    // never jumps there directly: it opens the prominent in-app disclosure,
-    // which is where AGREE and DECLINE live and where an existing choice can be
-    // reviewed, revoked or withdrawn. System settings is one explicit tap further.
-    fun openAccessDisclosure() {
-        runCatching {
-            context.startActivity(Intent(context, FocusAccessDisclosureActivity::class.java))
-        }.onFailure {
-            Toast.makeText(context, R.string.screen_unavailable, Toast.LENGTH_LONG).show()
-        }
     }
     Column {
         Text("Contexts", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold, letterSpacing = 0.6.sp), color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp))
@@ -1011,17 +999,17 @@ private fun ContextSection(
         )
         CleanDivider()
         if (target in ContextEngine.FOCUS_PROFILES) {
-            Box(if (focusRequester != null) Modifier.bringIntoViewRequester(focusRequester) else Modifier) {
-                CompactSwitchRow(
-                    title = "Focus Protection",
-                    subtitle = "Restrict chosen apps while ${target.title} is active",
-                    checked = focusOn,
-                    onCheckedChange = { viewModel.setFocusEnabled(target, it) }
-                )
-            }
+            // Launcher-level launch pause: taps inside LumaOS Pro only. Wording
+            // stays explicit that nothing outside LumaOS Pro is affected.
+            CompactSwitchRow(
+                title = stringResource(R.string.focus_pause_title),
+                subtitle = stringResource(R.string.focus_pause_subtitle, target.title),
+                checked = focusOn,
+                onCheckedChange = { viewModel.setFocusEnabled(target, it) }
+            )
             CleanDivider()
             CleanRow(
-                title = "Restricted apps",
+                title = stringResource(R.string.focus_paused_apps),
                 subtitle = if (restrictedApps.isEmpty()) "None selected" else "${restrictedApps.size} selected",
                 onClick = { viewModel.refreshInstalledApps(); focusDialog = true }
             )
@@ -1032,35 +1020,6 @@ private fun ContextSection(
                 options = listOf(1 to "1 min", 5 to "5 min", 15 to "15 min", 30 to "30 min").map { it as Pair<Any, String> },
                 onSelected = { viewModel.setFocusUnlockMinutes(it as Int) }
             )
-            CleanDivider()
-            CleanRow(
-                title = stringResource(R.string.focus_access_title),
-                subtitle = stringResource(
-                    when (accessState) {
-                        FocusAccessUiState.ACTIVE -> R.string.focus_access_on
-                        FocusAccessUiState.AWAITING_PERMISSION -> R.string.focus_access_row_awaiting
-                        FocusAccessUiState.DECLINED -> R.string.focus_access_row_declined
-                        FocusAccessUiState.NEEDS_DISCLOSURE -> R.string.focus_access_off
-                    }
-                ),
-                value = stringResource(
-                    if (accessState == FocusAccessUiState.ACTIVE) R.string.focus_access_value_on
-                    else R.string.focus_access_value_off
-                ),
-                onClick = { openAccessDisclosure() }
-            )
-            // Losing default-launcher status degrades layer 2 silently at the
-            // OS level (Home lands elsewhere, the presentation is refused), so
-            // say so here instead. The role check runs on resume; until its
-            // first result lands, nothing is claimed either way.
-            if (focusServiceOn && isDefaultLauncher.checkedAtMillis > 0L && !isDefaultLauncher.isDefault) {
-                Text(
-                    stringResource(R.string.focus_access_not_default),
-                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-                )
-            }
             Text(
                 stringResource(R.string.focus_layer_note),
                 style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
@@ -1069,7 +1028,7 @@ private fun ContextSection(
             )
         } else {
             Text(
-                "Focus Protection is available for Work and Study. ${target.title} stays unrestricted.",
+                stringResource(R.string.focus_pause_unavailable, target.title),
                 style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
@@ -1128,8 +1087,8 @@ private fun ContextSection(
     }
     if (focusDialog) {
         ContextAppPickerDialog(
-            title = "Restricted during ${target.title}",
-            subtitle = "Launching a restricted app shows the LumaOS restriction screen instead.",
+            title = stringResource(R.string.focus_paused_dialog_title, target.title),
+            subtitle = stringResource(R.string.focus_paused_dialog_subtitle),
             apps = installedApps,
             checked = { it in restrictedApps },
             onToggle = { key, restrict -> viewModel.setAppRestricted(target, key, restrict) },
@@ -1142,7 +1101,7 @@ private fun ContextSection(
 }
 
 @Composable
-private fun CompactPill(label: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
+internal fun CompactPill(label: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
     Surface(shape = MaterialTheme.shapes.small, color = MaterialTheme.colorScheme.surfaceVariant, modifier = modifier.clickable { onClick() }) {
         Text(text = label, style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium), color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
     }
@@ -1153,7 +1112,7 @@ private fun CompactPill(label: String, onClick: () -> Unit, modifier: Modifier =
  * Toggles persist immediately; there is no draft to lose.
  */
 @Composable
-private fun ContextAppPickerDialog(
+internal fun ContextAppPickerDialog(
     title: String,
     subtitle: String,
     apps: List<AppEntry>,
@@ -1284,19 +1243,12 @@ private fun GestureSection(viewModel: SettingsViewModel) {
 }
 
 /**
- * Privacy summary plus the durable entry point to the accessibility disclosure.
- *
- * The Contexts section also exposes the "Stronger blocking" row, but that row
- * only exists while editing Work or Study. This row is always reachable, so a
- * user who previously consented can find the disclosure again and revoke or
- * withdraw it without having to remember where the feature lives.
+ * Privacy summary, plus where Focus Protection's data lives. Always reachable,
+ * so the answer to "what does Focus Protection collect" never depends on
+ * which context is being edited.
  */
 @Composable
 private fun PrivacySection(viewModel: SettingsViewModel) {
-    val context = LocalContext.current
-    val focusServiceOn by viewModel.focusServiceOn.collectAsState()
-    val consent by viewModel.prefs.focusAccessConsent.collectAsState(FocusAccessConsent.NOT_ASKED)
-    val accessState = FocusAccessConsent.uiState(consent, focusServiceOn)
     Column(Modifier.fillMaxWidth().padding(vertical = 12.dp)) {
         Text(
             stringResource(R.string.section_privacy),
@@ -1313,17 +1265,9 @@ private fun PrivacySection(viewModel: SettingsViewModel) {
         Spacer(Modifier.height(8.dp))
         CleanDivider()
         CleanRow(
-            title = stringResource(R.string.focus_access_privacy_row),
-            subtitle = stringResource(R.string.focus_access_privacy_subtitle),
-            value = stringResource(
-                if (accessState == FocusAccessUiState.ACTIVE) R.string.focus_access_value_on
-                else R.string.focus_access_value_off
-            ),
-            onClick = {
-                runCatching {
-                    context.startActivity(Intent(context, FocusAccessDisclosureActivity::class.java))
-                }
-            }
+            title = stringResource(R.string.focus_privacy_row),
+            subtitle = stringResource(R.string.focus_privacy_subtitle),
+            value = stringResource(R.string.focus_privacy_value)
         )
     }
 }

@@ -12,9 +12,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.test.core.app.ApplicationProvider
 import com.lumaos.pro.launcher.R
-import com.lumaos.pro.launcher.context.FocusAccessUiState
 import com.lumaos.pro.launcher.core.prefs.GestureKind
-import com.lumaos.pro.launcher.onboarding.AccessibilityStep
 import com.lumaos.pro.launcher.onboarding.CompleteStep
 import com.lumaos.pro.launcher.onboarding.FocusProtectionStep
 import com.lumaos.pro.launcher.onboarding.GestureBinding
@@ -42,12 +40,11 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
 /**
- * Real Compose measurement of the seven onboarding screens.
+ * Real Compose measurement of the six onboarding screens.
  *
  * Each step is rendered through the same [OnboardingShell] the activity uses,
  * with the same theme, so these tests see what a user sees: the progress
- * indicator, the action labels, and — for the accessibility step — the same
- * disclosure copy and the same two explicit choices as the standalone screen.
+ * indicator and the action labels.
  *
  * The activity owns persistence and cross-activity navigation, so that part is
  * covered by [com.lumaos.pro.launcher.onboarding.OnboardingFlowTest] and
@@ -102,7 +99,7 @@ class OnboardingScreenTest {
             )
         }
 
-        compose.onNodeWithContentDescription(context.getString(R.string.onboarding_step_progress, 1, 7))
+        compose.onNodeWithContentDescription(context.getString(R.string.onboarding_step_progress, 1, 6))
             .assertExists()
         compose.onNodeWithText(text(R.string.onboarding_welcome)).assertExists()
         compose.onNodeWithText(text(R.string.onboarding_focus_point_short)).assertExists()
@@ -128,7 +125,7 @@ class OnboardingScreenTest {
             )
         }
 
-        compose.onNodeWithContentDescription("Step 2 of 7").assertExists()
+        compose.onNodeWithContentDescription("Step 2 of 6").assertExists()
         compose.onNodeWithText(text(R.string.gesture_swipe_up)).assertExists()
         compose.onNodeWithText(text(R.string.gesture_open_drawer)).assertExists()
         compose.onNodeWithText(text(R.string.gesture_swipe_down)).assertExists()
@@ -178,67 +175,10 @@ class OnboardingScreenTest {
 
         compose.onNodeWithText(text(R.string.onboarding_focus_layer1_title)).assertExists()
         compose.onNodeWithText(text(R.string.onboarding_focus_layer2_title)).assertExists()
+        compose.onNodeWithText(text(R.string.onboarding_focus_layer3_title)).assertExists()
         compose.onNodeWithText(text(R.string.onboarding_focus_optional_body)).assertExists()
         compose.onNodeWithText(text(R.string.onboarding_continue)).performScrollTo().performClick()
         assertTrue(continued)
-    }
-
-    @Test
-    fun `the accessibility step shows the disclosure with Agree and Decline only`() {
-        var agreed = false
-        var declined = false
-        var skipped = false
-        setStep(OnboardingStep.ACCESSIBILITY) {
-            AccessibilityStep(
-                theme = theme(),
-                state = FocusAccessUiState.NEEDS_DISCLOSURE,
-                permissionGranted = false,
-                decidedAtMillis = 0L,
-                onAgree = { agreed = true },
-                onDecline = { declined = true },
-                onManage = {},
-                onWithdraw = {},
-                onContinue = {},
-                onSkipForNow = { skipped = true }
-            )
-        }
-
-        compose.onNodeWithText(text(R.string.onboarding_accessibility_title)).assertExists()
-        compose.onNodeWithText(text(R.string.focus_access_agree)).performScrollTo().assertExists()
-        compose.onNodeWithText(text(R.string.focus_access_decline)).performScrollTo().assertExists()
-        // Nothing is pre-decided: Continue is not offered before an answer.
-        compose.onNodeWithText(text(R.string.onboarding_continue)).assertDoesNotExist()
-
-        compose.onNodeWithText(text(R.string.onboarding_skip_for_now)).performScrollTo().performClick()
-        assertTrue(skipped)
-
-        compose.onNodeWithText(text(R.string.focus_access_agree)).performScrollTo().performClick()
-        assertTrue(agreed)
-        compose.onNodeWithText(text(R.string.focus_access_decline)).performScrollTo().performClick()
-        assertTrue(declined)
-    }
-
-    @Test
-    fun `a consented accessibility step offers manage, withdraw and continue`() {
-        setStep(OnboardingStep.ACCESSIBILITY) {
-            AccessibilityStep(
-                theme = theme(),
-                state = FocusAccessUiState.AWAITING_PERMISSION,
-                permissionGranted = false,
-                decidedAtMillis = 1_700_000_000_000L,
-                onAgree = {},
-                onDecline = {},
-                onManage = {},
-                onWithdraw = {},
-                onContinue = {},
-                onSkipForNow = {}
-            )
-        }
-
-        compose.onNodeWithText(text(R.string.focus_access_manage)).performScrollTo().assertExists()
-        compose.onNodeWithText(text(R.string.focus_access_withdraw)).performScrollTo().assertExists()
-        compose.onNodeWithText(text(R.string.onboarding_continue)).performScrollTo().assertExists()
-        compose.onNodeWithText(text(R.string.focus_access_agree)).assertDoesNotExist()
     }
 
     @Test
@@ -286,7 +226,7 @@ class OnboardingScreenTest {
             CompleteStep(theme = theme(), isDefaultHome = true, onFinish = { finished = true })
         }
 
-        compose.onNodeWithContentDescription("Step 7 of 7").assertExists()
+        compose.onNodeWithContentDescription("Step 6 of 6").assertExists()
         compose.onNodeWithText(text(R.string.onboarding_complete_title)).assertExists()
         compose.onNodeWithText(text(R.string.onboarding_complete_replay_hint)).assertExists()
         compose.onNodeWithText(text(R.string.onboarding_enter_home)).performScrollTo().performClick()

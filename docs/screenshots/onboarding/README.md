@@ -1,6 +1,6 @@
 # Onboarding screen renderings
 
-`01-welcome.png` … `07-complete.png` are **static design renderings**, generated from the app's
+`01-welcome.png` … `06-complete.png` are **static design renderings**, generated from the app's
 own string resources and the layout values in `onboarding/OnboardingScreens.kt`. They are not
 device screenshots: this workspace has no emulator, Android SDK or Gradle, so nothing here was
 rendered by Android.

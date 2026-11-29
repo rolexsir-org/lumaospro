@@ -50,16 +50,22 @@ v3.2 adoption** (rows A12–A13 updated, A17–A22 added). The v3.2 rows are mar
 | A24 | **v3.2** authored `ok`/`warn` reach the semantic layer instead of being re-derived | `ThemeColors.successSeed` / `warningSeed` → `SemanticPalette.of`, retained palettes null | PASS (by inspection; unit test `DesignSystemV32Test` asserts the seeds) |
 | A25 | **v3.2** clock size is a per-theme token, not a constant | `ResolvedTheme.clockSp` → `HomeActivity.applyPreset` | PASS (by inspection; 64 / 58 / 84 sp) |
 | A26 | Version identity is `1.6.0` / `versionCode` 160 in the build file and every document | Cross-check of `app/build.gradle.kts`, `toolchain/manual-build/build.py`, `README.md`, `CHANGELOG.md`, `DESIGN_SYSTEM.md`, `design/v3.2/README.md` | PASS — `major * 100 + minor * 10 + patch` → 160 |
-| A27 | Accessibility consent pass: `AndroidManifest.xml`, `strings_v2.xml`, `focus_accessibility_config.xml` are well-formed | Python XML parser | PASS (3/3 parsed) |
+| A27 | *(Superseded: the accessibility service, its config and consent were removed — see A37–A42.)* Accessibility consent pass: `AndroidManifest.xml`, `strings_v2.xml`, `focus_accessibility_config.xml` are well-formed | Python XML parser | PASS (3/3 parsed) |
 | A28 | Every added `focus_access_*` string is referenced; no duplicate string names; no unresolved `@string/` reference | Scripted resource cross-check (705 strings) | PASS — 40 `focus_access_*` strings, 0 unused, 0 duplicates, 0 missing |
 | A29 | Changed Kotlin files parse (no syntax/parser errors) | Standalone `kotlinc` 2.2.21 per file; resolution errors expected without the Android/AndroidX classpath | PASS (parser only) — 13 files, 0 syntax errors |
 | A30 | Manifest change adds no permission and only one unexported component | Diff review of `AndroidManifest.xml` | PASS — one `<activity android:exported="false">`, no `<uses-permission>` added |
-| A31 | Consent enforcement gate is the only new decision input in the service and restriction activity | Source review: `FocusAccessibilityService.evaluate`, `FocusRestrictionActivity.stillBlocked` | PASS (by inspection; `FocusAccessConsentTest` asserts the gate) |
+| A31 | *(Superseded: service and restriction activity removed.)* Consent enforcement gate is the only new decision input in the service and restriction activity | Source review: `FocusAccessibilityService.evaluate`, `FocusRestrictionActivity.stillBlocked` | PASS (by inspection; `FocusAccessConsentTest` asserts the gate) |
 | A32 | Seven-step onboarding pass: every changed/added Kotlin file parses | Standalone `kotlinc` 2.2.21 per file; resolution errors expected without the Android/AndroidX classpath | PASS (parser only) — 12 files, 0 syntax errors |
 | A33 | Every new `onboarding_*` and `settings_getting_started*` string is declared, referenced, unique, and every `R.string.*` in the new files resolves | Scripted resource cross-check over `values/*.xml` and `app/src/main/**/*.kt` | PASS — 0 missing, 0 duplicates, 0 unused `onboarding_*` strings (two superseded strings removed; `onboarding_enter_home` reused as the final action) |
 | A34 | `strings.xml` and `strings_v2.xml` remain well-formed after the additions | Python XML parser | PASS (2/2 parsed) |
 | A35 | The onboarding pass adds no permission, no exported component, no DataStore key and no database migration | Diff review of `AndroidManifest.xml`, `LumaPrefs`, `backup/BackupCodec`, schema files | PASS — manifest untouched; completion still uses `onboarding_done`; no schema change |
 | A36 | Sibling imports resolve after the disclosure refactor and the gesture-label extraction | Project package/declaration index + source review | PASS — `FocusAccessDisclosureContent`/`FocusAccessDisclosureScreen` call sites consistent; `gestureKindLabel`/`gestureActionLabel` moved to `settings/GestureLabels.kt` and used by both Settings and onboarding |
+| A37 | Accessibility service removed: no `AccessibilityService` subclass, no `<service>` with `BIND_ACCESSIBILITY_SERVICE`, no `res/xml` accessibility config, no Accessibility settings deep link, no `ENABLED_ACCESSIBILITY_SERVICES` read | `NoAccessibilityServiceTest` (source, manifest, `res/xml`) | PASS (JVM test) |
+| A38 | Merged manifest has no accessibility entry and the `uses-permission` set is unchanged from before the migration | Manual pipeline `build.py manifest` output parsed with Python; diff against `872e43c` | PASS — 0 `accessib*` matches; 21 permissions, identical set; new `.focus.FocusAlarmReceiver` is `exported="false"` |
+| A39 | Focus Protection sessions: start/pause/resume/complete, process-death recovery, history, codecs, progress, time zones and DST, schedule start/skip/handover, reminder idempotence | `FocusSessionTest`, `FocusPlannerTest`, `FocusSessionPrefsTest` (real DataStore) | PASS (JVM tests) |
+| A40 | Optional permissions: notification denial/revocation, Usage Access refused/revoked/no data, nothing enabled without the user | `FocusPermissionsTest`, `FocusUsageTest` | PASS (JVM tests) |
+| A41 | Main sources compile and the JVM unit suite passes | Manual pipeline `build.py libs manifest resources codegen kotlin test` (Gradle unavailable offline) | PASS — 756 tests; Robolectric/Compose tests not runnable offline |
+| A42 | Onboarding is six steps with no accessibility step | `OnboardingFlowTest` | PASS (JVM test) |
 
 
 Historical 1.5.0 source check: 109 XML files parsed (108 under
@@ -102,14 +108,16 @@ Run with `./build.sh test` (or `./gradlew test`) on a machine with the toolchain
 | `notifications/NotificationPolicyTest` **(shade)** | Reply only from a real `RemoteInput`, semantic-reply preference, inline-action cap, title/body precedence, secret content, group-summary suppression, ordering, card bound, age buckets | All pass |
 | `controls/QuickControlsPolicyTest` **(shade)** | Tile columns per width, tile set vs real capability, system-route decisions, brightness floor, volume zero, clamping, battery from level/scale, DND handover, torch verdict | All pass |
 | `launcher/model/HomeLayoutDedupeTest` **(shade)** | Duplicate repair (dock wins, first wins, folder keeps members, widget/smart ids), page and order preservation, stability, codec round-trip, decoder stays byte-faithful | All pass |
-| `context/FocusAccessConsentTest` **(disclosure)** | First-time disclosure, acceptance, refusal, relaunch, revocation, service disabled, grant without consent, withdrawal, disclosure version bump, tolerant parsing, layer 1 independence | All pass — **13/13 executed** with standalone `kotlinc` 2.2.21 + JUnit shim on 2026-11-14 (real `FocusAccessConsent` + `FocusEnforcement`; `ContextEngine.focusActive` stubbed because the real file needs Android) |
-| `core/prefs/FocusAccessConsentPrefsTest` **(disclosure)** | DataStore consent round-trip across relaunch, refusal not overwritten, withdrawal, stale version, backup exclusion, separation from Focus settings | All pass — **unrun here** (needs the Gradle/Android toolchain) |
-| `robolectric/FocusAccessConsentRuntimeTest` **(disclosure)** | Consent + real `Settings.Secure`: grant without consent, consent without grant, revocation, framework disabled, declined consent with layer 1 | All pass — **unrun here** (Robolectric) |
-| `robolectric/FocusAccessDisclosureScreenTest` **(disclosure)** | Compose rendering of the five sections, AGREE/DECLINE reachable, declined state, manage/withdraw state, status derivation | All pass — **unrun here** (Robolectric + Compose) |
-| `onboarding/OnboardingFlowTest` **(onboarding)** | Seven-step order, forward/back traversal, which steps are optional, skip lands on the Home role, decline continues to the Home role, mode parsing, replay uses the same steps | All pass — **13/13 executed** with standalone `kotlinc` + JUnit shim on 2026-11-14 |
+| `focus/FocusSessionTest` **(focus)** | Start/pause/resume/complete/end early, late completion at the planned moment, negative-clock safety, bounded history, session/history/custom-mode/config codecs and corruption, progress and streak, formatting | All pass |
+| `focus/FocusPlannerTest` **(focus)** | Alarm planning: completion, reminders (idempotent, pause-aware, opt-out), bedtime, scheduled start/skip/handover, days, time zones, DST, overnight windows, manual commands | All pass |
+| `core/prefs/FocusSessionPrefsTest` **(focus)** | Real DataStore: defaults, mode settings, running-session and completion recovery across a relaunch, custom modes CRUD and cap, schedule edits, markers, clear history, opt-ins, legacy consent cleanup, backup whitelist | All pass |
+| `focus/FocusPermissionsTest` **(focus)** | Notification denial/revocation, Usage Access refused/revoked/unavailable, nothing enabled without the user, sessions independent of permissions | All pass |
+| `focus/FocusUsageTest` **(focus)** | Usage-summary arithmetic over usage events | All pass |
+| `focus/NoAccessibilityServiceTest` **(focus)** | No accessibility service, settings deep link, foreground inference, overlay or device-policy use in sources; manifest and `res/xml` clean | All pass |
+| `onboarding/OnboardingFlowTest` **(onboarding)** | Six-step order (no accessibility step), forward/back traversal, which steps are optional, skip lands on the Home role, decline continues to the Home role, mode parsing, replay uses the same steps | All pass — **13/13 executed** with standalone `kotlinc` + JUnit shim on 2026-11-14 |
 | `core/util/OnboardingEligibilityTest` **(onboarding)** | Fresh install offered; completed install never offered; already-default install not offered; updated install not offered and recorded implicitly; install/update timestamp slack | All pass — **8/8 executed** with standalone `kotlinc` + JUnit shim on 2026-11-14 |
 | `core/prefs/OnboardingCompletionPrefsTest` **(onboarding)** | Completion survives relaunch, writing it does not reset the experience profile, consent is untouched | All pass — **unrun here** (needs DataStore + Gradle; written to the existing prefs-test conventions) |
-| `robolectric/OnboardingScreenTest` **(onboarding)** | Compose rendering of all seven steps: progress, action labels, live gesture bindings, profile selection, Theme Studio route, disclosure actions per state, Home-role states, completion, replay wording | All pass — **unrun here** (Robolectric + Compose) |
+| `robolectric/OnboardingScreenTest` **(onboarding)** | Compose rendering of all six steps: progress, action labels, live gesture bindings, profile selection, Theme Studio route, disclosure actions per state, Home-role states, completion, replay wording | All pass — **unrun here** (Robolectric + Compose) |
 | `robolectric/OnboardingReplayIntentTest` **(onboarding)** | Replay targets onboarding and carries only the mode; a launcher-started intent has no mode and reads as first run | All pass — **unrun here** (Robolectric) |
 
 
@@ -314,40 +322,39 @@ All checks below are **pending**, not historical passes. See `WIDGET_SYSTEM_AUDI
 - [ ] RTL language: insets and chevrons mirror; the clock stays centred.
 - [ ] Colour-blind simulation: status badges remain distinguishable by label + icon.
 
-### D10b. Accessibility disclosure and consent (device required)
-- [ ] First visit (fresh install, never enabled): the full disclosure opens, not
-      Android's settings screen. The system screen appears only after Agree.
-- [ ] Decline opens no system screen; the app returns to Settings and Focus
-      Protection still blocks apps launched from LumaOS Pro.
-- [ ] Relaunch after Agree keeps the consent (row reads "Consent given — enable
-      access in Android settings") with no second disclosure.
-- [ ] Enable the service directly in Android settings without ever opening the
-      disclosure: no intervention occurs and the row reads Off. Agree in-app
-      afterwards → layer 2 activates without re-enabling anything.
-- [ ] Revoke in Android settings: no intervention, row returns to awaiting,
-      no re-prompt.
-- [ ] Withdraw consent while the grant is still on: no intervention and any
-      visible restriction screen finishes.
-- [ ] Privacy → "Accessibility access" always opens the disclosure, in every
-      context and without editing Work/Study.
-- [ ] TalkBack announces the status, every section, and both actions; buttons
-      keep 48dp targets and text reflows at maximum font/display size.
-- [ ] `adb logcat` while an intervention happens contains no package name or
-      screen content from LumaOS.
+### D10b. Focus Protection without accessibility (device required)
+- [ ] Upgrade from a build that had the accessibility service enabled: Android
+      Settings → Accessibility no longer lists LumaOS; the app starts normally.
+- [ ] `aapt2 dump xmltree` of the release APK/AAB manifest shows no
+      accessibility service or `BIND_ACCESSIBILITY_SERVICE`.
+- [ ] Start, pause, resume and end Study/Work/Sleep and a Custom session;
+      force-stop mid-session and reopen: elapsed and remaining time are correct.
+- [ ] Reboot during a session: it completes at its planned time (the notice may
+      be late under Doze) and appears exactly once in history.
+- [ ] Work schedule with "Start a session on schedule": a session starts at the
+      window; ending it early does not restart it in the same window.
+- [ ] Change time zone with a Custom schedule: the next start follows local time.
+- [ ] Reminders: refuse the Android 13 prompt → reminders stay off and sessions
+      still work; revoke notifications with reminders on → reminders turn off on
+      return to Settings.
+- [ ] Usage summary: the explanation appears before Android Settings opens;
+      refusing leaves it off; revoking shows "Usage Access needed"; nothing is
+      read with the summary off.
+- [ ] Launch pause still pauses chosen apps opened from LumaOS Pro and offers
+      emergency unlock; apps opened from notifications or Recents are not
+      affected (this is expected and stated in the UI).
+- [ ] TalkBack announces the session card, mode chips and every action.
 
 ### D10c. First-run walkthrough (device required)
 - [ ] Clean install (uninstall first — clearing app data does not reset the
       package's install/update timestamps), launch from the app icon (not yet
-      default Home): the tour opens on Welcome with "Step 1 of 7". No permission
+      default Home): the tour opens on Welcome with "Step 1 of 6". No permission
       dialog appears anywhere.
 - [ ] Gestures step lists the same bindings Settings → Gestures shows; change
       one in Settings, replay the tour, and the step reflects the new binding.
 - [ ] Profile cards change the launcher look immediately; a widget layout is
       never moved. Theme Studio opens over the tour and returns to it.
-- [ ] "Skip the rest of the tour" from steps 2–5 lands on the Home-role step.
-- [ ] Accessibility step: Decline opens no system screen and moves to the Home
-      role; Agree opens Android's accessibility screen only after the consent
-      write; returning without granting shows awaiting, not active.
+- [ ] "Skip the rest of the tour" from steps 2–4 lands on the Home-role step.
 - [ ] Home-role step reflects the real role after the system dialog; cancelling
       keeps "Not set" and "Not now" still completes onboarding.
 - [ ] Final step enters the launcher. Press Home, relaunch from Recents and

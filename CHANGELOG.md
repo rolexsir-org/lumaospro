@@ -8,6 +8,29 @@
 - Applied bottom inset padding to LumaShade scroll container to prevent navigation bar clipping.
 - Added `@Config(sdk = [34])` to controls & notifications unit test suites for 100% test pass rate.
 
+### Focus Protection without an accessibility service
+
+- **Removed** the optional `AccessibilityService` (`FocusAccessibilityService`),
+  its `focus_accessibility_config.xml`, the manifest `<service>` with
+  `BIND_ACCESSIBILITY_SERVICE`, the in-app disclosure/consent screens and
+  record, `FocusRestrictionActivity`, the onboarding accessibility step (the tour
+  is now six steps) and the Settings "Accessibility access" rows. The stored
+  consent record is deleted on upgrade.
+- **Redesigned** Focus Protection as on-device sessions: Study, Work, Sleep and
+  up to four Custom modes, each with a length, optional reminders and a
+  schedule (built-in modes reuse the context schedules). Sessions can be paused,
+  resumed, ended early or completed, and survive process death and reboot
+  (timestamp-derived; one inexact `AlarmManager` alarm; no foreground service,
+  no exact-alarm permission). Progress, streak and the latest 60 sessions are
+  kept locally.
+- **Optional** reminders (notification permission asked only when turned on)
+  and an optional usage summary for a mode's planned apps (Usage Access,
+  explained before Android Settings opens; read on demand, never stored).
+- **Kept** the launcher-only launch pause for Work/Study with emergency unlock.
+  It now says plainly that apps opened outside LumaOS Pro are not affected.
+- No permission added; the `uses-permission` set is unchanged. See
+  [docs/FOCUS_PROTECTION.md](docs/FOCUS_PROTECTION.md).
+
 ## 1.6.0 — Unreleased (`versionCode` 160)
 
 - Active themes automatically select their matching launcher icon artwork; Signature keeps its original pack.

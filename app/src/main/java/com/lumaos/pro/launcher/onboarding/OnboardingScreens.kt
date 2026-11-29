@@ -40,8 +40,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lumaos.pro.launcher.R
-import com.lumaos.pro.launcher.context.FocusAccessDisclosureContent
-import com.lumaos.pro.launcher.context.FocusAccessUiState
 import com.lumaos.pro.launcher.launcher.model.GestureAction
 import com.lumaos.pro.launcher.core.prefs.GestureKind
 import com.lumaos.pro.launcher.settings.gestureActionLabel
@@ -446,6 +444,11 @@ fun FocusProtectionStep(
                 title = stringResource(R.string.onboarding_focus_layer2_title),
                 body = stringResource(R.string.onboarding_focus_layer2_body)
             )
+            FocusPoint(
+                theme = theme,
+                title = stringResource(R.string.onboarding_focus_layer3_title),
+                body = stringResource(R.string.onboarding_focus_layer3_body)
+            )
         }
     }
     LumaGlassCard(theme = theme, title = stringResource(R.string.onboarding_focus_optional_title)) {
@@ -468,50 +471,7 @@ private fun FocusPoint(theme: ResolvedTheme, title: String, body: String) {
     }
 }
 
-// ----------------------------------------------------------- 5. Accessibility
-
-@Composable
-fun AccessibilityStep(
-    theme: ResolvedTheme,
-    state: FocusAccessUiState,
-    permissionGranted: Boolean,
-    decidedAtMillis: Long,
-    onAgree: () -> Unit,
-    onDecline: () -> Unit,
-    onManage: () -> Unit,
-    onWithdraw: () -> Unit,
-    onContinue: () -> Unit,
-    onSkipForNow: () -> Unit
-) {
-    StepHeading(
-        theme = theme,
-        title = stringResource(R.string.onboarding_accessibility_title),
-        body = stringResource(R.string.onboarding_accessibility_subtitle)
-    )
-    // The same disclosure text and the same explicit actions as the standalone
-    // screen: onboarding never asks for the grant on its own, and there is only
-    // one copy of the wording to keep accurate.
-    FocusAccessDisclosureContent(
-        theme = theme,
-        state = state,
-        permissionGranted = permissionGranted,
-        decidedAtMillis = decidedAtMillis,
-        onAgree = onAgree,
-        onDecline = onDecline,
-        onManage = onManage,
-        onWithdraw = onWithdraw,
-        onClose = onSkipForNow,
-        footer = {
-            if (state == FocusAccessUiState.NEEDS_DISCLOSURE) {
-                SecondaryAction(theme, stringResource(R.string.onboarding_skip_for_now), onSkipForNow)
-            } else {
-                PrimaryAction(theme, stringResource(R.string.onboarding_continue), onContinue)
-            }
-        }
-    )
-}
-
-// --------------------------------------------------------------- 6. Home role
+// --------------------------------------------------------------- 5. Home role
 
 @Composable
 fun HomeRoleStep(
@@ -550,7 +510,7 @@ fun HomeRoleStep(
     }
 }
 
-// ---------------------------------------------------------------- 7. Complete
+// ---------------------------------------------------------------- 6. Complete
 
 @Composable
 fun CompleteStep(

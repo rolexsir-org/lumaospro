@@ -11,15 +11,14 @@ package com.lumaos.pro.launcher.onboarding
  *  1. WELCOME          — what LumaOS Pro is, and how to leave the tour.
  *  2. GESTURES         — home-screen navigation, printing the user's own bindings.
  *  3. PERSONALIZE      — experience profiles plus a real route into Theme Studio.
- *  4. FOCUS_PROTECTION — what the optional blocking layer does, without asking
- *                        for anything yet.
- *  5. ACCESSIBILITY    — the in-app disclosure and explicit consent. Still no
- *                        system permission unless the user presses Agree.
- *  6. HOME_ROLE        — default-launcher setup, the one thing the launcher needs.
- *  7. COMPLETE         — enters the launcher.
+ *  4. FOCUS_PROTECTION — what Focus Protection sessions do (timers, schedules,
+ *                        history, the in-launcher pause), without asking for
+ *                        any permission.
+ *  5. HOME_ROLE        — default-launcher setup, the one thing the launcher needs.
+ *  6. COMPLETE         — enters the launcher.
  *
- * Steps 2–5 are the optional tutorial: they teach optional features. Steps 1, 6
- * and 7 are required so the user always meets the Home-role decision and always
+ * Steps 2–4 are the optional tutorial: they teach optional features. Steps 1, 5
+ * and 6 are required so the user always meets the Home-role decision and always
  * finishes with an explicit "enter" action. Skipping the tour therefore jumps to
  * [OnboardingStep.HOME_ROLE] — it never skips launcher setup itself.
  */
@@ -28,7 +27,6 @@ enum class OnboardingStep(val optionalTutorial: Boolean) {
     GESTURES(optionalTutorial = true),
     PERSONALIZE(optionalTutorial = true),
     FOCUS_PROTECTION(optionalTutorial = true),
-    ACCESSIBILITY(optionalTutorial = true),
     HOME_ROLE(optionalTutorial = false),
     COMPLETE(optionalTutorial = false)
 }
@@ -65,7 +63,7 @@ object OnboardingFlow {
 
     fun initial(mode: OnboardingMode): OnboardingState = OnboardingState(OnboardingStep.WELCOME, mode)
 
-    /** 1-based position, for "Step 3 of 7". */
+    /** 1-based position, for "Step 3 of 6". */
     fun stepNumber(step: OnboardingStep): Int = steps.indexOf(step) + 1
 
     fun isFirstStep(step: OnboardingStep): Boolean = step == steps.first()

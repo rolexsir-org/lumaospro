@@ -9,6 +9,7 @@ import com.lumaos.pro.launcher.core.util.LumaLog
 import com.lumaos.pro.launcher.context.ContextScheduleManager
 import com.lumaos.pro.launcher.context.ContextAutomation
 import com.lumaos.pro.launcher.context.ContextProfile
+import com.lumaos.pro.launcher.focus.FocusSessionManager
 import com.lumaos.pro.launcher.diagnostics.DiagnosticsRepository
 import com.lumaos.pro.launcher.diagnostics.DiagnosticsStore
 import com.lumaos.pro.launcher.intelligence.DeviceCapability
@@ -161,6 +162,22 @@ class LumaCore(private val application: Application) {
                 runCatching { ContextScheduleManager.refresh(application, prefs) }
                     .onFailure { LumaLog.e("Could not refresh context schedule", it) }
             }
+        }
+
+        // Focus Protection: drop the removed accessibility-consent record once,
+        // then re-evaluate sessions and re-arm the single alarm whenever the
+        // inputs that schedule it change (mode settings, custom modes, context
+        // schedules, reminders). Session commands re-arm on their own.
+        coreScope.launch {
+            runCatching { prefs.removeLegacyFocusAccessConsent() }
+                .onFailure { LumaLog.e("Could not remove legacy focus consent", it) }
+            prefs.focusPlannerState
+                .map { listOf(it.configs, it.customModes, it.builtInSchedules, it.remindersEnabled) }
+                .distinctUntilChanged()
+                .collect {
+                    runCatching { FocusSessionManager.evaluate(application, prefs) }
+                        .onFailure { LumaLog.e("Could not evaluate Focus Protection", it) }
+                }
         }
 
         coreScope.launch {
