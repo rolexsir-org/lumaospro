@@ -8,6 +8,50 @@
 - Applied bottom inset padding to LumaShade scroll container to prevent navigation bar clipping.
 - Added `@Config(sdk = [34])` to controls & notifications unit test suites for 100% test pass rate.
 
+### Vault: a lock no longer costs data
+
+- **Fixed: files saved around an auto-lock could not be opened.** The idle timer and
+  lock-on-leave wiped the master key while saves were still using it. Imports, photos, scans
+  and recordings were then stored under a key of zeros and reported as saved. Every lock now
+  takes one path, and a save that is already running or waiting finishes with its own keys.
+- **Files that were damaged this way are repaired** at the next unlock. Their content was
+  intact; only its key was wrapped wrongly.
+- **Fixed: Change PIN always failed.** The screen wiped both PINs before the change ran. If
+  the wipe came a moment later, the change was reported as done and neither PIN worked.
+- **Fixed: notes lost their text** on the system's Back, on auto-lock, and when switching
+  apps with a new note open. Every way of leaving a note now saves it, turning the phone
+  keeps it open, and a failed save keeps the text on the screen. A note that cannot be read
+  is no longer opened as an empty one, which overwrote it.
+- A running recording and scanned pages that were not saved yet go into the Vault when it
+  locks. A recording that cannot be encrypted can be tried again instead of being deleted.
+- The screen turns off without waiting for an import, and an unlock that was still being
+  checked at that moment is refused.
+- With lock-on-leave on, choosing a file no longer locks the Vault, so importing, exporting
+  and backing up work again.
+- A new recovery key replaces the old one only when you confirm that you saved it. Before,
+  a screen that went off while the key was showing left you without a working one.
+  Its dialog can no longer be captured in a screenshot or screen recording.
+- An import that fails for some files says how many. A restore says how it ended, and a
+  recovery key that does not fit is no longer reported as a damaged backup.
+
+### Vault: the PIN belongs to the phone
+
+- The PIN now also needs a key in this phone's Keystore. Before, anyone with a copy of the
+  Vault's files could try every 6-digit PIN in under two minutes on one graphics card.
+- An existing vault is upgraded at the next PIN unlock, after its recovery key has been
+  confirmed. If the phone ever loses that key, only the recovery key opens the Vault.
+- The previous key ring is no longer kept on disk, where an old PIN or recovery key still
+  opened it.
+- See [docs/VAULT_THREAT_MODEL.md](docs/VAULT_THREAT_MODEL.md) §4 for what this does and
+  does not protect against.
+
+### Permissions, size and checks
+
+- **Removed** `WRITE_SECURE_SETTINGS`, which nothing used. The README now lists all 19
+  declared permissions, and a test fails when the list and the manifest differ.
+- The 30 Living Icons are WebP instead of PNG: 2 MB instead of 28 MB, same size in pixels.
+- JVM tests now run the real `VaultManager` on real files (`isReturnDefaultValues`).
+
 ### Focus Protection without an accessibility service
 
 - **Removed** the optional `AccessibilityService` (`FocusAccessibilityService`),

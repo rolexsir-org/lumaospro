@@ -152,6 +152,100 @@ class VaultSessionTests {
         assertFalse("process death must not run UI callbacks", notified)
     }
 
+    // ------------------------------------------------------------------
+    // Locking while something is still being written
+    // ------------------------------------------------------------------
+
+    @Test
+    fun heldKeysSurviveALockUntilTheyAreReleased() {
+        val key = VaultCrypto.newKey()
+        val keys = VaultSession.Keys(key, "vault")
+        session.unlock(keys)
+        assertTrue(keys.hold())
+        assertTrue("a save inside a save", keys.hold())
+
+        session.lock(VaultSession.LockReason.SCREEN_OFF)
+        assertFalse("nobody else can use them", keys.isUsable())
+        keys.release()
+        assertTrue("the write still can", key.any { it != 0.toByte() })
+        keys.release()
+
+        assertTrue(key.all { it == 0.toByte() })
+        assertFalse("and it is too late to hold them again", keys.hold())
+    }
+
+    @Test
+    fun whatWasDerivedFromTheKeysIsDestroyedTogetherWithThem() {
+        var wiped = 0
+        val keys = VaultSession.Keys(VaultCrypto.newKey(), "vault") { wiped++ }
+        session.unlock(keys)
+        keys.hold()
+        session.lock()
+        assertEquals(0, wiped)
+        keys.release()
+        assertEquals(1, wiped)
+    }
+
+    @Test
+    fun screensHearAboutALockWhileTheKeysStillWork() {
+        val heard = ArrayList<String>()
+        val keys = VaultSession.Keys(VaultCrypto.newKey(), "vault")
+        session.addListener(object : VaultSession.Listener {
+            override fun onLocking(reason: VaultSession.LockReason) {
+                heard += "locking, usable=${session.currentKeys()?.isUsable()}"
+                session.lock(VaultSession.LockReason.USER) // a second lock inside the first changes nothing
+            }
+
+            override fun onLocked(reason: VaultSession.LockReason) {
+                heard += "locked by ${reason.id}, usable=${keys.isUsable()}"
+            }
+        })
+        session.unlock(keys)
+        session.onScreenOff()
+
+        assertEquals(listOf("locking, usable=true", "locked by screen_off, usable=false"), heard)
+    }
+
+    @Test
+    fun aScreenThatFailsToSaveDoesNotKeepTheVaultOpen() {
+        val key = VaultCrypto.newKey()
+        session.addListener(object : VaultSession.Listener {
+            override fun onLocking(reason: VaultSession.LockReason) = throw IllegalStateException("no view")
+        })
+        session.unlock(VaultSession.Keys(key, "vault"))
+        session.onScreenOff()
+
+        assertFalse(session.isUnlocked)
+        assertTrue(key.all { it == 0.toByte() })
+    }
+
+    @Test
+    fun anUnlockThatStartedBeforeALockIsRefused() {
+        val started = session.lockCount
+        session.onScreenOff() // while locked: nothing to lock, but a check may be running
+
+        val keys = VaultSession.Keys(VaultCrypto.newKey(), "vault")
+        assertFalse(session.unlock(keys, started))
+        assertFalse(session.isUnlocked)
+        assertTrue("the keys stay with the caller", keys.isUsable())
+
+        assertTrue(session.unlock(keys, session.lockCount))
+    }
+
+    /** With lock-on-leave, importing used to close the very screen that was waiting for the file. */
+    @Test
+    fun choosingAFileIsNotLeavingTheVault() {
+        session.configure(VaultAutoLock.ONE_MINUTE, lockOnLeave = true)
+        session.unlock(VaultSession.Keys(VaultCrypto.newKey(), "vault"))
+
+        session.concealForPicker()
+        assertEquals(VaultSession.State.UNLOCKED_CONCEALED, session.state)
+        now += 59_000
+        assertFalse(session.tick(now))
+        now += 2_000
+        assertTrue("an abandoned picker still times out", session.tick(now))
+    }
+
     @Test
     fun reUnlockAfterLockWorks() {
         session.unlock(VaultSession.Keys(VaultCrypto.newKey(), "vault"))

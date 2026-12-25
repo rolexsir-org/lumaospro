@@ -1,6 +1,7 @@
 package com.lumaos.pro.launcher.vault
 
 import com.lumaos.pro.launcher.vault.core.VaultCryptoException
+import com.lumaos.pro.launcher.vault.core.VaultFiles
 import com.lumaos.pro.launcher.vault.core.VaultIndex
 import com.lumaos.pro.launcher.vault.core.VaultItem
 import com.lumaos.pro.launcher.vault.core.VaultItemKind
@@ -232,6 +233,19 @@ class VaultStorageTests {
         assertTrue(scratch.isFile)
         paths.clearStaging()
         assertNull(paths.staging.listFiles()?.firstOrNull())
+    }
+
+    /** A second name for the same data shows what became of it once the file is gone. */
+    @Test
+    fun aPlaintextScratchFileIsOverwrittenToItsEnd() {
+        val size = 9 * 1024 * 1024
+        val recording = paths.stagingFile(".m4a").apply { writeBytes(ByteArray(size) { 1 }) }
+        val sameData = Files.createLink(File(root, "link").toPath(), recording.toPath())
+
+        VaultFiles.shred(recording)
+
+        assertFalse(recording.exists())
+        assertArrayEquals(ByteArray(size), Files.readAllBytes(sameData))
     }
 
     @Test

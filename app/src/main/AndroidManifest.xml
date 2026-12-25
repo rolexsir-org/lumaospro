@@ -17,6 +17,8 @@
             PackageManager lookups.
           * KILL_BACKGROUND_PROCESSES / FORCE_STOP - LumaOS Pro does not terminate
             other applications.
+          * WRITE_SECURE_SETTINGS - only adb or a system image can grant it, and
+            nothing here needs it.
           * Any device-admin binding: enforcement stays within what a normal
             Play Store launcher may do.
           * Any accessibility service: Focus Protection is a timer, schedule
@@ -26,11 +28,10 @@
     <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" tools:ignore="ProtectedPermissions" />
     <!--
         Calendar and Usage Access are opt-in. Usage Access is read only by the
-        usage widget and the optional Focus Protection usage summary, after the
-        user turns those on and grants it in Android Settings.
+        usage widget, the optional Focus Protection usage summary, and the choice
+        of apps for a new home screen, after the user grants it in Android Settings.
     -->
     <uses-permission android:name="android.permission.READ_CALENDAR" />
     <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" tools:ignore="ProtectedPermissions" />

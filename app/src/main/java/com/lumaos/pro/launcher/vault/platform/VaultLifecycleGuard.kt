@@ -32,7 +32,10 @@ class VaultLifecycleGuard(
 ) : Application.ActivityLifecycleCallbacks {
 
     /** Vault screens implement this so the guard only reacts to them. */
-    interface VaultScreen
+    interface VaultScreen {
+        /** True while a system file picker that this screen opened is in front of it. */
+        val isWaitingForPicker: Boolean
+    }
 
     private val handler = Handler(Looper.getMainLooper())
     private var started = false
@@ -154,6 +157,10 @@ class VaultLifecycleGuard(
         if (activity !is VaultScreen) return
         val replacing = activity.isChangingConfigurations
         if (!presence.onScreenStopped(activity, replacing)) return
+        if (activity.isWaitingForPicker) {
+            manager.session.concealForPicker()
+            return
+        }
         // A real departure. With lock-on-leave this locks; otherwise it starts the
         // idle timeout from the moment the user actually left.
         manager.session.conceal()

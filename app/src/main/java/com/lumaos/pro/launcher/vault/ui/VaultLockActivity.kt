@@ -83,13 +83,18 @@ class VaultLockActivity : VaultScreenActivity() {
      * itself to the PIN entry and say why.
      */
     override fun onVaultLocked() {
+        val unsavedKey = stage == Stage.SETUP_RECOVERY
         recoveryCheckInFlight = false
         buffer.clear()
         retryAtMs = 0L
         stage = if (manager.isVaultCreated()) Stage.UNLOCK_PIN else Stage.SETUP_PIN
         render()
         showMessage(
-            "The Vault locked. Enter your PIN to continue.",
+            if (unsavedKey) {
+                "The Vault locked before you confirmed your recovery key. Unlock it and get a new key in the Security Centre."
+            } else {
+                "The Vault locked. Enter your PIN to continue."
+            },
             VaultDesign.colorTextSecondary
         )
     }
@@ -129,6 +134,9 @@ class VaultLockActivity : VaultScreenActivity() {
     // ------------------------------------------------------------------
 
     private fun render() {
+        // Writing the recovery key down takes longer than most screens stay on, and the
+        // key is gone once the screen is off.
+        root.keepScreenOn = stage == Stage.SETUP_RECOVERY
         body.removeAllViews()
         when (stage) {
             Stage.SETUP_PIN -> renderSetupPin()
@@ -455,11 +463,11 @@ class VaultLockActivity : VaultScreenActivity() {
         val pin = bufferChars()
         if (!pin.contentEquals(firstPin)) {
             pin.fill('\u0000')
-            showMessage("The PINs do not match. Let's try again.")
             buffer.clear()
             firstPin.fill('\u0000')
             stage = Stage.SETUP_PIN
             render()
+            showMessage("The PINs do not match. Let's try again.")
             return
         }
         pin.fill('\u0000')
@@ -488,26 +496,31 @@ class VaultLockActivity : VaultScreenActivity() {
                     render()
                 }
                 is VaultManager.CreateResult.InvalidPin -> {
-                    showMessage(describe(outcome.reason))
                     stage = Stage.SETUP_PIN
                     render()
+                    showMessage(describe(outcome.reason))
                 }
                 else -> {
-                    showMessage("The Vault could not be created. Your existing LumaOS data is untouched; please try again.")
                     stage = Stage.SETUP_PIN
                     render()
+                    showMessage("The Vault could not be created. Your existing LumaOS data is untouched; please try again.")
                 }
             }
         }
     }
 
     private fun finishSetup() {
-        manager.confirmRecoverySaved()
-        val availability = manager.biometricAvailability()
-        if (availability == VaultDeviceKeyGuard.Availability.AVAILABLE) {
-            promptBiometricEnrollment()
-        } else {
-            openHome()
+        actionButton.isEnabled = false
+        save("Your recovery key is not confirmed yet. Get a new one in the Security Centre.", {
+            manager.confirmRecoverySaved()
+        }) { result ->
+            when {
+                // The Vault locked while it was being created.
+                result.isFailure -> onVaultLocked()
+                manager.biometricAvailability() == VaultDeviceKeyGuard.Availability.AVAILABLE ->
+                    promptBiometricEnrollment()
+                else -> openHome()
+            }
         }
     }
 
@@ -554,11 +567,15 @@ class VaultLockActivity : VaultScreenActivity() {
 
     private fun submitUnlock() {
         val pin = bufferChars()
+        val locksSeen = manager.session.lockCount
         buffer.clear()
         actionButton.isEnabled = false
+        if (manager.isSaving) {
+            showMessage("Finishing a save first. The Vault opens as soon as that is done.", VaultDesign.colorTextSecondary)
+        }
         io({
             try {
-                manager.unlockWithPin(pin)
+                manager.unlockWithPin(pin, locksSeen)
             } finally {
                 pin.fill('\u0000')
             }
@@ -587,8 +604,16 @@ class VaultLockActivity : VaultScreenActivity() {
                     stage = Stage.UNLOCK_RECOVERY
                     render()
                 }
+                VaultManager.UnlockResult.KeysInvalidated -> {
+                    stage = Stage.UNLOCK_RECOVERY
+                    render()
+                    showMessage(
+                        "Your PIN no longer works on this phone. Your content is intact: open the Vault with your " +
+                            "recovery key, then choose a new PIN."
+                    )
+                }
                 else -> {
-                    showMessage("The Vault could not be opened. Your data has not been changed.")
+                    showMessage(describe(outcome))
                     updateDots()
                 }
             }
@@ -598,10 +623,13 @@ class VaultLockActivity : VaultScreenActivity() {
     private fun unlockWithRecovery(code: String) {
         if (recoveryCheckInFlight) return
         recoveryCheckInFlight = true
-        body.addView(VaultUi.busyRow(this, "Checking your recovery key…"))
-        io({ manager.unlockWithRecovery(code) }) { result ->
+        val locksSeen = manager.session.lockCount
+        val busy = VaultUi.busyRow(this, "Checking your recovery key…")
+        body.addView(busy)
+        io({ manager.unlockWithRecovery(code, locksSeen) }) { result ->
             recoveryCheckInFlight = false
-            when (result.getOrNull()) {
+            body.removeView(busy)
+            when (val outcome = result.getOrNull()) {
                 VaultManager.UnlockResult.Success -> {
                     buffer.clear()
                     stage = Stage.UNLOCK_NEW_PIN
@@ -609,7 +637,7 @@ class VaultLockActivity : VaultScreenActivity() {
                 }
                 VaultManager.UnlockResult.WrongRecoveryKey ->
                     showMessage("That recovery key does not open this Vault. Check it against what you saved.")
-                else -> showMessage("The Vault could not be opened. Your data has not been changed.")
+                else -> showMessage(describe(outcome))
             }
         }
     }
@@ -623,7 +651,7 @@ class VaultLockActivity : VaultScreenActivity() {
                 buffer.clear()
                 updateDots()
             }
-            VaultPinPolicy.Result.Ok -> io({
+            VaultPinPolicy.Result.Ok -> save("Your new PIN was not saved. Your recovery key still opens the Vault.", {
                 try {
                     manager.setPinAfterRecovery(pin)
                 } finally {
@@ -680,11 +708,12 @@ class VaultLockActivity : VaultScreenActivity() {
                 }
                 return@authenticate
             }
-            io({ manager.completeBiometricUnlock(authorised) }) { result ->
-                if (result.getOrNull() == VaultManager.UnlockResult.Success) {
-                    openHome()
-                } else {
-                    showMessage("Biometric unlock was refused. Use your PIN.")
+            val locksSeen = manager.session.lockCount
+            io({ manager.completeBiometricUnlock(authorised, locksSeen) }) { result ->
+                when (val outcome = result.getOrNull()) {
+                    VaultManager.UnlockResult.Success -> openHome()
+                    VaultManager.UnlockResult.LockedMeanwhile -> showMessage(describe(outcome))
+                    else -> showMessage("Biometric unlock was refused. Use your PIN.")
                 }
             }
         }
@@ -715,6 +744,13 @@ class VaultLockActivity : VaultScreenActivity() {
     }
 
     // ------------------------------------------------------------------
+
+    private fun describe(outcome: VaultManager.UnlockResult?): String =
+        if (outcome == VaultManager.UnlockResult.LockedMeanwhile) {
+            "The screen went off before the Vault was open, so it stayed locked. Try again."
+        } else {
+            "The Vault could not be opened. Your data has not been changed."
+        }
 
     private fun describe(reason: VaultPinPolicy.Reason): String = when (reason) {
         VaultPinPolicy.Reason.TOO_SHORT -> "Use at least ${VaultPinPolicy.MIN_LENGTH} digits. Eight or more is much safer."

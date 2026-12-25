@@ -245,7 +245,12 @@ class VaultViewerActivity : VaultScreenActivity() {
 
         io({
             val scratch = VaultTransientFiles.createForPdf(manager.paths)
-            java.io.FileOutputStream(scratch).use { out -> manager.copyTo(current, out) }
+            try {
+                java.io.FileOutputStream(scratch).use { out -> manager.copyTo(current, out) }
+            } catch (e: Exception) {
+                VaultFiles.shred(scratch)
+                throw e
+            }
             scratch
         }) { result ->
             val scratch = result.getOrNull()
@@ -357,7 +362,7 @@ class VaultViewerActivity : VaultScreenActivity() {
         renderer = null
         runCatching { pdfDescriptor?.close() }
         pdfDescriptor = null
-        transientPdf?.let { VaultFiles.shred(it) }
+        transientPdf?.let { VaultTransientFiles.discard(it) }
         transientPdf = null
         super.onDestroy()
     }

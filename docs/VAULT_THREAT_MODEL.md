@@ -23,17 +23,18 @@ LumaOS launcher on their own phone, against an attacker who has the phone but no
 |---|---|---|
 | File contents, note bodies, media | `noBackupFilesDir/vault/objects/<id>.obj` | AES-256-GCM per-object DEK, chunked streaming AEAD for large objects |
 | File names, kinds, folder names, item metadata, counts | `meta.bin` (+ `meta.bin.bak`) | AES-256-GCM under an HKDF-derived metadata key; names never appear on disk |
-| Vault master key (VMK) | RAM only, except three wrapped copies | AES-256-GCM wrappers: PBKDF2(PIN), HKDF(recovery key), Android Keystore (biometric) |
-| PIN | never stored | PBKDF2-HMAC-SHA-256, per-wrapper salt and iteration count |
+| Vault master key (VMK) | RAM only, except three wrapped copies | AES-256-GCM wrappers: PBKDF2(PIN) combined with an Android Keystore HMAC, HKDF(recovery key), Android Keystore (biometric) |
+| PIN | never stored | PBKDF2-HMAC-SHA-256, per-wrapper salt and iteration count, tied to this phone (§4) |
 | Recovery key | shown once, user writes it down | 256-bit CSPRNG secret; only its wrapper is stored |
 | Thumbnails / decoded pixels | RAM only (`LruCache`) | never written to disk; dropped on lock, on deletion, on eviction |
 
 ### Adversary 1 — someone holding the powered-off (or locked) phone
 
-This is the case Vault is built for. After `lock()`, the VMK and the metadata key are
+This is the case Vault is built for. After a lock, the VMK and the metadata key are
 zeroized in the heap, and everything on disk is ciphertext: payloads, the index, the key
-wrappers, the guard file. Removing the flash chip and reading it yields no plaintext. Offline
-guessing of the PIN is bounded by PBKDF2 cost × PIN entropy (§4).
+wrappers, the guard file. If something was being saved at that moment, the keys stay in memory
+until that is done; nothing else can use them. Removing the flash chip and reading it yields no
+plaintext, and no way to test a PIN: that needs a key which only this phone's Keystore has (§4).
 
 ### Adversary 2 — another app on the same device
 
@@ -60,7 +61,7 @@ These are not caveats at the end of the document; they are part of the design co
 | **Keyloggers, screen recorders, accessibility abuse, malicious input methods** | If something else can see the PIN as it is typed, the PIN is disclosed. `FLAG_SECURE` blocks screenshots on compliant systems, not a hardware or kernel-level recorder. |
 | **Privileged malware (system-signed, MDM with device-owner power)** | Same reason as root, plus the ability to read backups and Keystore metadata. |
 | **Physical access to the device while the vault is unlocked** | An open vault is an open vault. The auto-lock window is the only mitigation, and it is a timer, not a proof. |
-| **Offline PIN brute force beyond the PIN's entropy** | A 6-digit PIN is 10⁶ candidates. PBKDF2 makes each guess expensive, it does not make the space larger. §4 quantifies this honestly. |
+| **PIN brute force by someone who controls this phone** | A 6-digit PIN is 10⁶ candidates. Copied files are not enough to try them, but root on the phone itself can ask its Keystore for one guess after another. §4 says what that means. |
 | **The clipboard, once the user copies from a note** | On Android 13+ the clip is marked sensitive, so the system does not show a preview or add it to history; a clipboard manager may still read it, and on Android 12 and older the flag does not exist. |
 | **Exported and backed-up copies** | The moment content is exported to a file or a backup container, it is the user's responsibility. A backup is encrypted with the recovery key, but a file the user saved in the clear stays in the clear. |
 | **Guaranteed memory erasure** | `zeroize()` overwrites arrays; the JVM and ART may have copied them (by the JIT, the GC, or a crypto provider), and the OS may have paged them. Vault zeroizes every buffer it owns, on every path, but "wiped" means "overwritten here", not "gone from the hardware". |
@@ -115,10 +116,10 @@ tag directly. So the honest claim is: **the retry state cannot be reset through 
 but it is not tamper-proof against a compromised OS.**
 
 What none of this changes is that the delay is not what protects the data. `guard.json` holds no
-key material; `VaultManager.unlockWithPin` still has to unwrap the master key through PBKDF2 +
-AES-GCM. A test asserts the guard exposes no key-producing method. Against a copying attacker the
-throttle is worth nothing — which is exactly why the real offline defence is the KDF cost and the
-PIN's entropy, not this file. What the throttle *is* worth is stopping a casual, in-person
+key material; `VaultManager.unlockWithPin` still has to unwrap the master key through PBKDF2, the
+phone's Keystore key and AES-GCM. A test asserts the guard exposes no key-producing method.
+Against someone who copies the files the throttle is worth nothing — which is why the PIN wrapper
+itself is tied to the phone (§4). What the throttle *is* worth is stopping a casual, in-person
 attacker, and it survives process death, so force-quitting does not reset it either.
 
 ### 3.2 "Deletion" means the key is gone, not that the blocks are gone
@@ -149,8 +150,9 @@ the content unrecoverable is step 2, not step 4. Vault says this in the UI's own
 
 ### 3.3 Zeroization is best effort, and that is the whole claim
 
-Vault zeroizes: the PBKDF2 output, the wrapped-key KEKs, the metadata key on lock, the master
-key on lock and on every failed unlock path, every unwrapped DEK after use, the reader's chunk
+Vault zeroizes: the PBKDF2 output, the wrapped-key KEKs, the metadata key and the master key on
+lock (or as soon as a save that was already running is done) and on every failed unlock path,
+every unwrapped DEK after use, the reader's chunk
 key and cached plaintext, the streaming encrypt/decrypt buffers, PIN character buffers in the UI,
 and PIN arrays created by the `String` convenience overloads. It does **not** claim any of that
 erases the data: an immutable `String` cannot be wiped, a `Cipher` object cannot be wiped, and
@@ -159,11 +161,12 @@ the audit, not asserted.
 
 ---
 
-## 4. PIN and KDF — the real offline defence
+## 4. PIN, KDF and the phone's own key — the offline defence
 
 | Property | Implementation | Verified by |
 |---|---|---|
 | KDF | PBKDF2-HMAC-SHA-256 (platform JCA, `PBKDF2WithHmacSHA256`) | `pbkdf2MatchesPublishedVector` |
+| Phone key | HMAC-SHA-256 key in the Android Keystore (`lumaos.vault.pin`), not exportable; the wrapper key is `HKDF(P ‖ HMAC(phone key, P), salt)` with `P` the PBKDF2 output | `copiedFilesDoNotOpenWithThePinOnAnotherPhone`, `anUnreliableKeystoreIsNotUsed` |
 | Salt | 32 random bytes per wrapper, from `SecureRandom` | `everyPinWrapperGetsAFreshSalt` |
 | Iterations | calibrated on the device at creation (120k–800k, 350 ms target), **stored per wrapper**, floor 100k, ceiling 4M | `pbkdf2CalibrationStaysInDocumentedRange`, `aDowngradedIterationCountIsRefusedBeforeDeriving` |
 | PIN length | 6–12 digits; 8 recommended; repeated/sequential/few-distinct patterns refused | `pinPolicyAcceptsStrongPins`, `pinPolicyRejectsWeakPins` |
@@ -173,22 +176,44 @@ the audit, not asserted.
 | Derived-key caching | none; only the calibrated iteration *count* is cached | code review of `unlockWithPin` |
 | Constant-time comparison | used for backup digests and gate comparisons; not used for PIN verification (the GCM tag comparison is inside the platform provider) | `constantTimeEqualsBehavesLikeEquality` |
 
-**Offline attack cost.** One guess costs one PBKDF2 evaluation: ~62 ms at 210k iterations on the
-x86-64 sandbox used for this audit (§5 of the remediation report) and, on a current mid-range
-phone, typically 150–400 ms at the calibrated count. A 6-digit PIN is 10⁶ guesses, so a full
-sweep at 200 ms/guess is ~55 hours of one core (~2 days), or a few hours on a rig with many
-cores. An 8-digit PIN is 10⁸ guesses: 100× that. **The iteration count raises the price of each
-guess; only PIN length raises the size of the search space.** Vault recommends 8 digits in the
-UI for exactly this reason and does not describe 6 digits as strong.
+**What PBKDF2 alone is worth.** Not much, against someone who has the files and a graphics card.
+hashcat 6.2.6 on one RTX 4090 tests about 8.87 million PBKDF2-HMAC-SHA-256 guesses per second at 999
+iterations, and the cost grows linearly with the count. For the counts this app uses:
 
-This is also why the `guard.json` bypass (§3.1) is not a break of offline resistance: an attacker
-who can read the vault's filesystem can also skip the guard entirely and attack the wrapper
-directly, where only PBKDF2 stands in the way.
+| Iterations | All 6-digit PINs | All 8-digit PINs |
+|---|---|---|
+| 120,000 (lowest calibrated value) | 14 seconds | 23 minutes |
+| 210,000 (default) | 24 seconds | 40 minutes |
+| 800,000 (highest calibrated value) | 90 seconds | 2.5 hours |
+
+Earlier versions of this document said hours to days. That was measured on one CPU core and is
+wrong for a real attacker. These are calculated from the published benchmark, not measured here.
+
+**What the phone key changes.** The PBKDF2 output also has to go through an HMAC whose key is in
+this phone's Keystore and never leaves it. A copy of the vault's files — from a rooted phone, an
+image of the storage, a leaked archive — contains nothing a PIN can be tested against. Guessing has
+to happen on the phone, one Keystore call per guess, by code that runs as LumaOS Pro or as root.
+How fast that is depends on the phone and has not been measured, so do not read this as "a 6-digit
+PIN is safe on a rooted phone": it is still 10⁶ guesses. Vault recommends 8 digits, and does not
+describe 6 as strong.
+
+**Where this does not apply yet.** A vault from an earlier build keeps its PBKDF2-only wrapper until
+the first PIN unlock after the user has confirmed the recovery key. A phone without a working
+Keystore HMAC keeps it for good. For those, the table above is the whole defence.
+
+**What it costs.** If the phone loses its Keystore key, the PIN is useless and only the recovery key
+opens the vault. That is why an existing vault is not upgraded before the recovery key is confirmed.
+
+This is also why the `guard.json` limits (§3.1) are not a break of offline resistance: an attacker
+who can read the vault's filesystem can skip the guard entirely, but gets no further with the
+wrapper than the phone key allows.
 
 **Changing parameters later.** A wrapper stores its own scheme id, salt and iteration count, so
 raising the default cannot lock out an existing vault, and there is no need to re-derive anything
 in place: a PIN change re-wraps the same VMK under the current parameters (`anOldWrapperStaysReadableAfterTheDefaultsChange`).
-No parameter change was made in this pass, so no migration is required.
+The phone key came in the same way, as a new scheme id: old wrappers stay readable and are replaced
+at an unlock (`aVaultFromBeforeIsTiedToThePhoneAtTheNextUnlock`). An app version from before that
+change does not know the new id and opens such a vault with the recovery key only.
 
 ---
 
@@ -201,7 +226,7 @@ No parameter change was made in this pass, so no migration is required.
 | Backup / device transfer | Vault directory is under `noBackupFilesDir`; no backup rule names it (asserted by tests) | A user-initiated encrypted backup is the supported transfer path. |
 | Autofill / keyboard learning | PIN and recovery inputs set `IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS`, `isSaveEnabled = false`, no-suggestions input types | A malicious IME still sees keystrokes. |
 | Biometric unlock | `BiometricPrompt` with a `CryptoObject`; the Keystore refuses to decrypt until auth succeeds, so a spoofed callback yields no key. The callback also rejects a substituted cipher object | Device-bound; a new enrolment invalidates the wrapper by design. |
-| Keystore | `AndroidKeyStore`, per-vault alias, deleted on "turn off" and when invalidated | Root can use a live Keystore key while the device is unlocked. |
+| Keystore | `AndroidKeyStore`. The biometric key has a per-vault alias and is deleted on "turn off" and when invalidated; the PIN's key is never deleted or replaced | Root can use a live Keystore key while the device is unlocked. |
 
 ---
 
@@ -209,13 +234,14 @@ No parameter change was made in this pass, so no migration is required.
 
 | Scenario | Outcome |
 |---|---|
-| Phone lost, powered off, strong PIN | Content unreadable; offline guessing bounded by PBKDF2 × PIN entropy |
-| Phone lost, powered off, 6-digit PIN, determined attacker with the flash chip | **Breakable** by exhaustive search in days (est. §4). 8+ digits recommended |
-| Phone lost, unlocked, app in background, auto-lock expired | Locked; keys zeroized |
+| Phone lost, powered off | Content unreadable. The flash chip alone gives nothing to test a PIN against |
+| Vault files copied off a rooted phone, 6-digit PIN | Closed. With a PBKDF2-only wrapper (§4, "where this does not apply yet"): **open within minutes** |
+| Attacker has root on the phone itself, 6-digit PIN | **Breakable** by asking the Keystore for every PIN. 8+ digits recommended |
+| Phone lost, unlocked, app in background, auto-lock expired | Locked; keys zeroized, once a save that was still running is done |
 | Phone lost, unlocked, Vault on screen | **Compromise.** Out of scope by definition |
-| Attacker deletes `guard.json` | Throttle reset (documented); PIN still required, PBKDF2 still applies |
+| Attacker deletes `guard.json` | Detected: the maximum delay applies at once and no free attempt is granted (§3.1) |
 | Attacker forges `guard.json` to lock the owner out | Bounded to a 15-minute delay; the owner can still unlock |
-| Attacker copies the vault directory, restores it elsewhere | Useless without the PIN, recovery key or the device's Keystore key |
+| Attacker copies the vault directory, restores it elsewhere | Useless without the recovery key: the PIN and the biometrics work on this phone only |
 | Attacker restores today's backup over a vault, then reads a file the user deleted last week | The deleted object's key is absent from the backup as well, because backups carry the index; the stale ciphertext alone cannot be decrypted |
 | Item deleted, phone later imaged at block level | Payload blocks may survive; the wrapped key does not, so the content stays closed |
 | Malicious app on the device | Cannot read private storage or exported components; may attempt clipboard/IME/screenshot abuse — see §5 |
@@ -227,5 +253,6 @@ No parameter change was made in this pass, so no migration is required.
 
 Any change to the key hierarchy, the on-disk layout, the guard semantics, the clipboard
 behaviour, or the deletion order must update this file and the tests named here. The tests are
-the enforcement: `VaultSessionTests`, `VaultDeletionTests`, `VaultKeyringTests`,
-`VaultClipboardHygieneTests`, `VaultPlatformIntegrationTests`, `VaultStorageTests`.
+the enforcement: `VaultSessionTests`, `VaultLockDuringWriteTests`, `VaultPinAndRecoveryTests`,
+`VaultRestoreTests`, `VaultDeletionTests`, `VaultKeyringTests`, `VaultClipboardHygieneTests`,
+`VaultPlatformIntegrationTests`, `VaultStorageTests`.

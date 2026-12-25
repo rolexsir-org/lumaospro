@@ -8,12 +8,12 @@
 > sources under `app/src/test/`.
 
 **Status: source-complete for the security foundation, capture, files, notes, gallery,
-recorder, scanner, backup/restore and the Security Centre. The `vault/` suites currently
-hold 217 `@Test` methods across 21 test sources; the counts quoted further down are
-historical harness runs and are not a current result. Not device-verified: this sandbox
-has no Android SDK, no Gradle, no emulator and no access to Google Maven, so the Gradle
-build, lint, and any on-device behaviour have not been run. Execute `./build.sh test`
-before treating any of this as release-ready, and read the "Verification" section.**
+recorder, scanner, backup/restore and the Security Centre. The `vault/` suites hold 266
+`@Test` methods across 25 test sources, and all of them pass on a plain JVM (§9). Not
+device-verified: the Gradle build, lint and any on-device behaviour have not been run,
+because no environment used so far had the Android SDK, Google's Maven repository or a
+phone. Run `./build.sh test` and [QA_CHECKLIST.md](QA_CHECKLIST.md) §D13 before treating
+any of this as release-ready.**
 
 ---
 
@@ -70,6 +70,7 @@ vault/
     VaultBackup.kt         encrypted backup container writer/reader
   platform/                android.* only
     VaultDeviceKeyGuard.kt Android Keystore key for the biometric wrapper
+    VaultGuardSigner.kt    Android Keystore HMAC keys: one for guard.json, one for the PIN
     VaultBiometricGate.kt  platform BiometricPrompt with CryptoObject
     VaultManager.kt        the single façade: create/unlock/lock/items/backup/restore
     VaultLifecycleGuard.kt screen-off, background concealing, idle ticker
@@ -77,7 +78,8 @@ vault/
   ui/                      platform Views, no Compose
     VaultDesign.kt / VaultIcons.kt / VaultActions.kt
     VaultScreenActivity.kt VaultLockActivity.kt VaultHomeActivity.kt
-    VaultGalleryActivity.kt VaultFilesActivity.kt VaultNotesActivity.kt
+    VaultGalleryActivity.kt VaultFilesActivity.kt
+    VaultNotesActivity.kt  VaultNoteDraft.kt (what of an open note is already saved)
     VaultRecorderActivity.kt VaultCaptureActivity.kt (camera + scanner)
     VaultViewerActivity.kt VaultSecurityActivity.kt
 ```
@@ -109,7 +111,8 @@ framing only.
 
 ```
 VMK  = 32 random bytes from SecureRandom          (per vault, never derived from anything)
- ├── PIN wrapper       AES-256-GCM under PBKDF2-HMAC-SHA-256(PIN, salt32, N)
+ ├── PIN wrapper       AES-256-GCM under HKDF(P || HMAC-SHA-256(phone key, P), salt32),
+ │                     P = PBKDF2-HMAC-SHA-256(PIN, salt32, N)
  ├── recovery wrapper  AES-256-GCM under HKDF-SHA-256(recovery secret, salt32, info)
  ├── biometric wrapper AES-256-GCM under a device-bound Android Keystore key
  ├── metadata key      HKDF(VMK, info="lumaos/vault/metadata/v1")
@@ -122,6 +125,11 @@ VMK  = 32 random bytes from SecureRandom          (per vault, never derived from
 * All wrappers are AES-256-GCM with a 96-bit random IV and a 128-bit tag, with
   associated data `"<scheme>|<vaultId>"`, so a wrapper cannot be transplanted to
   another vault or another purpose.
+* The phone key in the PIN wrapper is an HMAC key in the Android Keystore
+  (`lumaos.vault.pin`) that the app cannot read. A copy of the vault's files therefore
+  gives nothing to try PINs against; see §3.4 and `VAULT_THREAT_MODEL.md` §4.
+* A wrapper made with a master key that has already been wiped is refused
+  (`VaultKeyring.requireLiveMasterKey`). It would look like a success and open nothing.
 * HKDF is RFC 5869 (`HmacSHA256`, extract + expand), verified against the RFC's own
   test vectors (cases 1 and 3).
 * PBKDF2-HMAC-SHA-256 is verified against the published vector for
@@ -157,7 +165,8 @@ body:
 * Wrapped with HKDF (no slow KDF needed: the secret is already 256 bits of entropy),
   independent of the PIN, of biometrics and of the device.
 * Rotation rewraps the *same* VMK; old backups still need the previous recovery key,
-  which the UI states explicitly.
+  which the UI states explicitly. The new key takes over only when the user confirms that
+  it is written down: it is shown once, and the Vault can lock while it is on the screen.
 
 ### 3.4 PIN
 
@@ -166,6 +175,14 @@ body:
 * Wrong attempts are throttled by a persisted counter (free ×3, then 10 s, 30 s, 60 s,
   5 min, 15 min cap) that survives process death and force-stop.
 * Changing the PIN rewrites one 32-byte wrapper; no object is re-encrypted.
+* The PIN works on this phone only (scheme `pin-pbkdf2-sha256-keystore-hmac-aesgcm-v2`).
+  * A vault from an earlier build is upgraded at the next PIN unlock, once the user has
+    confirmed the recovery key. Until then it keeps its PBKDF2-only wrapper (`v1`).
+  * If the phone loses that Keystore key, no PIN can be checked any more. The lock screen
+    then asks for the recovery key and a new PIN; it is not counted as a wrong attempt.
+  * A phone without a working Keystore HMAC keeps using `v1`. The key has to give the same
+    answer twice before it is trusted.
+  * An app version from before this change cannot open a `v2` wrapper with the PIN.
 
 ---
 
@@ -178,12 +195,15 @@ body:
   conceal.bin / conceal.bin.bak    hidden-app index, sealed under a Keystore AES key
   meta.bin / meta.bin.bak          encrypted metadata index (names, kinds, settings, events)
   objects/<32-hex>.obj             streaming-AEAD payloads, opaque names
-  staging/                         capture scratch, restore staging — wiped on lock and unlock
+  staging/                         capture scratch, writes in progress — wiped at unlock and after a lock
 ```
 
 * No file in the vault carries a meaningful name, extension or folder structure.
 * Index commits: temp file → `fsync` → rename, previous generation kept as `.bak`; the
   reader falls back to `.bak` when the primary copy fails authentication.
+* The key ring keeps **no** previous generation. `keyring.json.bak`, which earlier builds
+  left behind, still opened with a PIN or recovery key that had been replaced; it is
+  removed at the first unlock.
 * Object writes: staging file → `fsync` → verified by decrypting both ends → rename →
   *then* the index entry is committed. Deletion removes the index entry first and
   shreds the payload second. A crash can leave an unreferenced encrypted blob (swept and
@@ -203,12 +223,26 @@ body:
   idle timeout (30 s–10 min, default 3 min), immediate conceal on background, optional
   lock-on-leave, unconditional lock on `ACTION_SCREEN_OFF`, silent lock on process death,
   and key zeroization inside `Keys.destroy()` on every lock.
+* **Every lock is the same lock.** `VaultManager` listens to the session, so the idle
+  timer, lock-on-leave and screen-off all drop the decrypted index, the pictures in memory
+  and the keys. Nothing can be read or written with the Vault from that moment on.
+* **A lock does not wait, and does not damage a write.** Work that was already running, or
+  was handed over with `VaultManager.accept`, finishes with the keys it started with. The
+  bytes are wiped when the last of it is done, which after a long import can be later than
+  the lock itself. The lock screen says so if someone unlocks in the meantime.
+* **Screens hand over what exists only on them.** `VaultSession.Listener.onLocking` runs
+  while the keys still work: an open note, a running recording and scanned pages that were
+  not saved yet go into the Vault instead of being lost. A recording ends there.
+* An unlock that was still being checked when the screen went off is refused.
+* Choosing a file for an import, export, backup or restore is not leaving the Vault, so
+  lock-on-leave does not lock behind the system's file picker. The idle timeout still does.
 * `VaultLifecycleGuard` (registered once by `LumaCore`) feeds it real events and ticks
   the timeout every 5 s while unlocked.
 * Every Vault activity finishes and re-opens the lock screen when the session locks, and
   refuses to show content when resumed while locked.
-* Locking performs **no disk writes** (it runs on the main thread from a broadcast
-  receiver); the lock event is recorded with the next unlock.
+* The thread that locks, usually the main thread, does **no disk work**. The lock event is
+  recorded with the next unlock, and `staging/` is emptied on the Vault's own lane after
+  the saves that were still waiting there.
 
 ---
 
@@ -226,6 +260,9 @@ body:
   recovered VMK against the index *before* swapping anything into place, keeps the old
   vault until the new PIN is written, then requires the recovery key and a fresh PIN.
   The restored vault has no PIN or biometric wrapper until they are created locally.
+* A restore that outlasts the screen is finished, and the restored Vault then stays locked
+  until the new PIN is entered. A recovery key that does not fit is reported as that, not
+  as a damaged backup.
 * Backup status is derived, never asserted: `Protected`, `Pending`, `Failed`,
   `Destination lost` (persisted SAF permission revoked), `Not configured`.
 
@@ -339,19 +376,25 @@ non-exported manifest declaration, or the "no uninstall/disable/clear" property 
 | `VaultStorageTests` | object round-trip, on-disk plaintext absence, independent keys/ciphertexts, DEK transplant rejection, corrupt payload rejection, interrupted store, metadata encryption and tamper, `.bak` recovery, vault-id binding, orphan sweep, deletion shredding, staging clearing, empty and 5 MB objects |
 | `VaultSessionTests` | lock/unlock, key zeroization, screen-off, idle expiry, touch reset, conceal/reveal, lock-on-leave, concealed expiry, silent process death, re-unlock, remaining-time maths, and the retry-throttle table, persistence and resets |
 | `VaultBackupTests` | ciphertext-only container, restore on a fresh device (VMK recovery → index → payload equality), wrong recovery key, flipped byte, truncation, trailer tamper, missing payload aborts, header inspection, empty vault |
+| `VaultLockDuringWriteTests` | the real `VaultManager` on real files: a lock of every kind during a save, saves that were waiting, a recording handed over while locking, when the keys are wiped, a late unlock |
+| `VaultPinAndRecoveryTests` | PIN and recovery-key changes, what stays on disk, copied files on another phone, a lost or unreliable Keystore key, upgrading a vault from an earlier build |
+| `VaultRestoreTests` | restore through the manager, with the screen going off halfway, a wrong recovery key, a damaged backup |
+| `VaultWipedKeyRepairTests` | files that an earlier build saved under a wiped key open again; really damaged ones are left alone |
+| `VaultNoteDraftTests`, `VaultScreenSavingTests` | what is in the vault after a note was left, locked, resumed or discarded; the screens' own rules about saving, read from the source |
 | `VaultPlatformIntegrationTests` | backup rules / extraction rules contain no vault path, every Vault activity is unexported, no Vault source logs names or URIs |
 | `VaultDesignParityTest` | Vault's mirrored design tokens still equal `LumaTokens` (Gradle-only: needs Compose) |
 
-Sandbox execution: **87 passing, 0 failing** on the tree that contains every Vault
-source file. After that run, the only edits were (a) three small Vault Kotlin fixes
-(the lock screen no longer touches its action button before it exists, locking no
-longer writes to disk on the main thread, the thumbnail cache no longer recycles a
-bitmap an ImageView may still be drawing), (b) manifest, backup-rule and string
-additions, (c) documentation. The Vault sources were re-typed-checked after (a), and
-the four assertions in `VaultPlatformIntegrationTests` were re-evaluated against the
-edited XML files by an equivalent script — both still pass. The harness that hosted
-the JVM run lives outside the repository and is not available in this session, so a
-fresh run on the exact final tree is a Gradle-time task (`./build.sh test`).
+Last run (December 2026, outside Gradle): all 266 `@Test` methods in the 25 `vault/` test
+sources pass, as part of 1,036 passing tests across the project. The other 27 test sources
+need Robolectric or `kotlinx-coroutines-test`, which could not be downloaded there; none of
+them tests the Vault beyond its screen insets. To check that the tests notice mistakes, 37
+deliberate ones were built into the new code one at a time: 36 made a test fail, and the
+remaining one had no visible effect.
+
+The screens were exercised as well, with a throwaway stand-in for Android's views, dialogs,
+handlers and activity lifecycle: 34 scenarios such as "type a note, press Back" and "turn the
+screen off during a recording" ran through the real activities, `VaultManager` and
+`VaultLifecycleGuard`. That stand-in is not in the repository, and it is not a phone.
 
 ---
 
@@ -364,8 +407,10 @@ fresh run on the exact final tree is a Gradle-time task (`./build.sh test`).
    Argon2id at comparable latency.
 3. **No automatic backup**; "Protected" can only be reached by an explicit backup.
 4. **Video recording is not implemented**; audio, photos and scans are.
-5. **PDF viewing uses one transient plaintext file** in the vault's staging directory,
-   shredded on exit and on lock. This is the only plaintext file Vault ever writes.
+5. **PDF viewing and recording each use one transient plaintext file** in the vault's
+   staging directory: Android's PDF renderer and audio encoder need a real file. It is
+   shredded when the viewer closes or the recording is encrypted, and otherwise after the
+   lock or at the next unlock. Vault writes no other plaintext.
 6. **Shredding is best-effort.** Flash translation layers may keep old blocks; the app
    states this rather than promising erasure.
 7. **Throttling is local, and is now authenticated.** `guard.json` must be readable before
@@ -375,14 +420,14 @@ fresh run on the exact final tree is a Gradle-time task (`./build.sh test`).
    Keystore entry outlives the file, and it immediately stores the maximum penalty, so a
    delete-then-guess loop grants no attempts at all. This is **not** rollback-proof — an
    older valid record replays — and it does not defend against root or a compromised OS,
-   which can ask the Keystore for the tag. Against someone who simply copies the encrypted
-   files off the device, the real limit remains PBKDF2 and the PIN's entropy.
+   which can ask the Keystore for the tag. Against someone who copies the encrypted files
+   off the device, the throttle does nothing; the phone key in the PIN wrapper (§3.4) does.
 8. **Not defended against:** root, a compromised OS, a keylogger, an unlocked bootloader,
    or someone using the phone while the vault is already open. Nothing here claims
    otherwise.
-9. **Compile verification is a stand-in.** The Vault sources were type-checked against a
-   real `android-36/android.jar` with the Kotlin 2.2.21 compiler, but the Gradle/AGP
-   build, R8, resource linking and the existing 74 test classes have not been run.
+9. **The build was checked with stand-ins.** All sources compile against a real
+   `android-36/android.jar` with the Kotlin 2.2.21 compiler, and the resources link with
+   `aapt2`. The Gradle/AGP build, R8, lint and the Robolectric tests have not been run.
 
 ---
 
@@ -412,7 +457,7 @@ unverified code, the following was done instead:
   and Android API reference in the new code is known to resolve.
 * **Compiled and executed the JUnit4 test sources** with local JUnit stand-ins and a
   small reflective runner: 87 tests, all passing *as of that pass*. The Vault suites
-  have grown since (217 `@Test` methods at the time of writing); re-run them with
+  have grown since; §9 has the last run, and you can repeat them with
   `./build.sh test` for a current result.
 
 None of those harness files are committed; the scripts live outside the repository.
@@ -436,9 +481,9 @@ None of those harness files are committed; the scripts live outside the reposito
 | 9 | Fully offline | ✅ | Vault has no networking code; the optional Weather widget is the only network feature |
 | 10 | Ciphertext-only backup with verified restore | ✅ | `VaultBackupTests` (7 tests) including integrity rejection and incomplete-vault abort |
 | 11 | Lifecycle locking (screen-off, background, timeout, process death) | ✅ | `VaultSessionTests` (screen-off, idle, conceal, lock-on-leave, process death) — the Android wiring itself is 🟡 |
-| 12 | No launcher regressions | 🟡 | Only 5 existing files touched, all additively; the rest of the suite (124 test sources project-wide) was **not** executed here (no Gradle) — must be run before release |
+| 12 | No launcher regressions | 🟡 | Only 5 existing files touched, all additively. The project's JVM tests pass (§9); its 27 Robolectric and coroutines-test sources were **not** run here and must be before release |
 | 13 | No false security claims | ✅ | UI states best-effort shredding, local-only throttling, and "no absolute protection"; see §10 |
-| 14 | Automated tests pass | 🟡 | 126/126 on the external JVM harness at the end of the 2026-11 remediation pass. That harness is gone and the suites have since grown to 1007 `@Test` methods, so this is **not** a current result — run `./build.sh test`. Gradle has never been executed here; see criterion 15 |
+| 14 | Automated tests pass | 🟡 | 1,036 of 1,036 that can run without Robolectric (December 2026, §9). Gradle has never been executed here — run `./build.sh test`; see criterion 15 |
 | 15 | Real-device testing | ⛔ | No device, emulator or SDK in this environment |
 | 16 | Valid build and release configuration | 🟡 | No dependency, no Gradle, no ProGuard change was needed; the Gradle build itself has not been executed here |
 | 17 | Private camera, gallery, files, notes, recorder, scanner | 🟡 | All six surfaces exist; none has run on a device |

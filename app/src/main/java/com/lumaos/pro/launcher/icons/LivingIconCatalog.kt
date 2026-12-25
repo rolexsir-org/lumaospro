@@ -13,8 +13,9 @@ enum class LivingIconCategory(val storageKey: String) {
 /**
  * Canonical catalog of the 30 bundled LumaOS Pro Living Icons.
  *
- * Each asset is a 1024x1024 sRGB RGBA PNG with transparent margins outside its
- * optical-glass silhouette. [visibleLeft], [visibleTop], [visibleRight] and
+ * Each asset is a 1024x1024 sRGB WebP with transparent margins outside its
+ * optical-glass silhouette: colours at quality 90, transparency lossless. As PNG the
+ * same 30 images took 28 MB instead of 2. [visibleLeft], [visibleTop], [visibleRight] and
  * [visibleBottom] record the measured silhouette bounds on the 1024x1024 canvas
  * so [IconRenderer] aligns every Living Icon to the exact same visual footprint
  * as standard icons without clipping corners or adding flat background plates.
@@ -30,36 +31,36 @@ enum class LivingIconId(
     val visibleRight: Int,
     val visibleBottom: Int
 ) {
-    PHONE("phone", "Phone", LivingIconCategory.CORE, "phone.png", "5ebbb0861d1916161f9680e108076e849d56bd2da6213246b4987710f53d350d", 104, 101, 919, 923),
-    MESSAGES("messages", "Messages", LivingIconCategory.CORE, "messages.png", "30aeb177d295952f9b4e4470b6f57cc77c51724ee27ecc970306d54370f4a786", 104, 101, 919, 923),
-    CAMERA("camera", "Camera", LivingIconCategory.CORE, "camera.png", "ccd983a4192418dbad8d507a5a86b64a1b7c7c5462f41572e4a0efd0bbfcc6e5", 104, 101, 920, 923),
-    PHOTOS("photos", "Photos / Gallery", LivingIconCategory.CORE, "photos.png", "be1e12415ba64f7625579ecd3927419e66ac2a84516bb72a1272526317cf7caa", 104, 101, 920, 923),
-    BROWSER("browser", "Browser", LivingIconCategory.CORE, "browser.png", "88ff3c5f46436b7b9837e9692fc1adb56b86aed61430d0ee77de0971565a4d8d", 101, 101, 922, 923),
-    SETTINGS("settings", "Settings", LivingIconCategory.CORE, "settings.png", "8b2d271cf4f75ef2a066dea1d80f7c349892e7975e3d89a30d02df6828fcdbbb", 101, 102, 923, 922),
-    MUSIC("music", "Music", LivingIconCategory.CORE, "music.png", "be3b05dec0babc89900e3e3dcefcff341b502ce406a1686eaeefe8617cb591bb", 104, 101, 920, 923),
-    CALENDAR("calendar", "Calendar", LivingIconCategory.CORE, "calendar.png", "9442887ab3106ea6d15208ef649ceeb30acc35aef599180d3a248abf656bbd9b", 104, 101, 920, 923),
-    CLOCK("clock", "Clock", LivingIconCategory.CORE, "clock.png", "fc1f2be2d9aa0f7b8c4d46d537e8450b3bfe95b21a8c3b1db22e04fc1d30773e", 101, 102, 923, 921),
-    FILES("files", "Files", LivingIconCategory.CORE, "files.png", "b687ab2edc5b32108df6472a2ee6979ce47637b1607c3cd21d9f330cab50561d", 104, 101, 920, 923),
-    CALCULATOR("calculator", "Calculator", LivingIconCategory.CORE, "calculator.png", "1744cd1dda6862fab6f727e8e3963b073421f2289eb3ccf777317a5723e7607b", 104, 101, 920, 923),
-    CONTACTS("contacts", "Contacts", LivingIconCategory.CORE, "contacts.png", "df9c81b43a336ebe7f0a82e06ba8048aa2d43f313c5887acaf4d996e2f6b1f4c", 104, 101, 919, 923),
-    MAPS("maps", "Maps", LivingIconCategory.CORE, "maps.png", "740775de11eaea357a28018fe9a007d6def49eeb87af84361942f3113aafe878", 104, 101, 919, 923),
-    WEATHER("weather", "Weather", LivingIconCategory.CORE, "weather.png", "f59058745206653841fcbdb046e8fb38e96049ef16717e013ab2eab5e9277197", 104, 101, 920, 923),
-    RECORDER("recorder", "Recorder", LivingIconCategory.CORE, "recorder.png", "ebe00d558930efddcb9c9798281e5fcce64eceedfe906bf31ab0db6b03f765f8", 104, 101, 920, 923),
-    NOTES("notes", "Notes", LivingIconCategory.CORE, "notes.png", "9dfd7b56d1d59ff7b29aad8670e868927ffd3e31b0cfc9ad7af685505e951d07", 104, 101, 920, 923),
-    MAIL("mail", "Mail", LivingIconCategory.CORE, "mail.png", "c4b1dee67a14f3b4afa72aff8eeb16bbe504bc11797dad4fa6f10696b2085a70", 104, 101, 920, 923),
-    DOWNLOADS("downloads", "Downloads", LivingIconCategory.CORE, "downloads.png", "8108fbd4ae1217d920b4b8f37d69a78d76a31c70b9bf454d9ce48907aefa126c", 104, 101, 920, 923),
-    APP_STORE("app_store", "App Store / Play Store", LivingIconCategory.CORE, "app_store.png", "227d65a035fb9ed4c2bbcf0e7e9d4e2af083f03d117c60d7ff0f7eb56b85c718", 104, 101, 920, 923),
-    BATTERY("battery", "Battery", LivingIconCategory.CORE, "battery.png", "b596c7e3456a55f61750f564ed31c09361909d38b1b1077ec70bdfa08c56d73a", 104, 101, 920, 923),
-    WHATSAPP("whatsapp", "WhatsApp", LivingIconCategory.POPULAR, "whatsapp.png", "c31478d61c07e56b4977cfc9291731a43863a40fb4af18906945633d461c5de4", 108, 101, 915, 923),
-    INSTAGRAM("instagram", "Instagram", LivingIconCategory.POPULAR, "instagram.png", "9d981fe12c0e4b16d2d065fb41a1f31eb4993ea3a990d28855bd85ace7d41be7", 104, 101, 919, 923),
-    YOUTUBE("youtube", "YouTube", LivingIconCategory.POPULAR, "youtube.png", "069f65bcebcb9154c949cc506b3a665f27236db4625efdba5bbfd90151a50ed5", 104, 101, 919, 923),
-    SPOTIFY("spotify", "Spotify", LivingIconCategory.POPULAR, "spotify.png", "cc1b97e8e908c3b3629691a3748ab996fabe438ded4fe0bf6698237fbecc2df3", 104, 101, 920, 923),
-    TELEGRAM("telegram", "Telegram", LivingIconCategory.POPULAR, "telegram.png", "ef82927ac0a68c6e8341b953161871aeb2ca05eb507317db580c8ea4db254849", 104, 101, 920, 923),
-    DISCORD("discord", "Discord", LivingIconCategory.POPULAR, "discord.png", "305ba9109ef1cd99f739bbd72870573cf459168bf0f52bfeb8799e8ef248ed3b", 104, 101, 920, 923),
-    GMAIL("gmail", "Gmail", LivingIconCategory.POPULAR, "gmail.png", "f892110986e9cbcd1ac83d672ab128fe29b6157cac16dbe9c42d7ba890e1bc2e", 101, 102, 923, 922),
-    GOOGLE_DRIVE("google_drive", "Google Drive", LivingIconCategory.POPULAR, "google_drive.png", "4a1409d91261e616a713edf6c3ea0b2a80f31f6d3bb7081f1632ea77b81a4dce", 104, 101, 920, 923),
-    GOOGLE_CHROME("google_chrome", "Google Chrome", LivingIconCategory.POPULAR, "google_chrome.png", "6a569e58a0b5bd4f75a4cd213a5e0cb3c552381271e717bb566e52e0c2fab114", 101, 106, 923, 918),
-    GOOGLE_PHOTOS("google_photos", "Google Photos", LivingIconCategory.POPULAR, "google_photos.png", "8f39b6c5ea28ac86bc2d2ee6b12d38291317c53f20bfb28ea1a6bfe43664e0df", 104, 101, 919, 923);
+    PHONE("phone", "Phone", LivingIconCategory.CORE, "phone.webp", "be4725962d0580596c618dbce73ae979177432e60100df9a7a317bbef5da4e1e", 104, 101, 919, 923),
+    MESSAGES("messages", "Messages", LivingIconCategory.CORE, "messages.webp", "abfc37d480eb7670edb387051f2da029eb7bc40c9cdac9cc9529b36db5ac0750", 104, 101, 919, 923),
+    CAMERA("camera", "Camera", LivingIconCategory.CORE, "camera.webp", "3fee904d5c51bd7e528bdeeabe6840ad39f28075b95e53dad538063bd42140cd", 104, 101, 920, 923),
+    PHOTOS("photos", "Photos / Gallery", LivingIconCategory.CORE, "photos.webp", "e840d1c4487ec5637caae7e406ce80471ede17c81b81b2e479c9e2fe0ef31954", 104, 101, 920, 923),
+    BROWSER("browser", "Browser", LivingIconCategory.CORE, "browser.webp", "5ae6cd3b2195323c6674b8a1d49a306c2a94e092e7bf1a61a9813109298f0c85", 101, 101, 922, 923),
+    SETTINGS("settings", "Settings", LivingIconCategory.CORE, "settings.webp", "65b8c370fa98e7c46207e41e8f529a9acf70395ecb600b41e84055d521bac414", 101, 102, 923, 922),
+    MUSIC("music", "Music", LivingIconCategory.CORE, "music.webp", "d7662402335f26d012f4bb65989f2793e87fa15a0ed7aec6e40dfdfc6afaadb2", 104, 101, 920, 923),
+    CALENDAR("calendar", "Calendar", LivingIconCategory.CORE, "calendar.webp", "e1f9b2a3ecf4e92e27bc99418accaeaa8a49e9c3a83fc5ffc71f6d26f0b7ee03", 104, 101, 920, 923),
+    CLOCK("clock", "Clock", LivingIconCategory.CORE, "clock.webp", "b0567a8273ff9bae83d37f4d3eccd4c49919b8ef2f8a1af8a5259f0250e53ef6", 101, 102, 923, 921),
+    FILES("files", "Files", LivingIconCategory.CORE, "files.webp", "6a85eec349a3d33faa0113085f0cc6827d823a68adb78835dc3a001b3862e3a6", 104, 101, 920, 923),
+    CALCULATOR("calculator", "Calculator", LivingIconCategory.CORE, "calculator.webp", "0b8df4887892ba07990a054938daf5d349619bca1bd87b52c399b92df56bdd72", 104, 101, 920, 923),
+    CONTACTS("contacts", "Contacts", LivingIconCategory.CORE, "contacts.webp", "c42120bd91d5d00ab7216afdcee5f77d91204f708771491faa2b9876ceeba2d1", 104, 101, 919, 923),
+    MAPS("maps", "Maps", LivingIconCategory.CORE, "maps.webp", "15ab071002e2a768bea6210140d703869449d3d8a9dd5b49f0a56024f66ca66e", 104, 101, 919, 923),
+    WEATHER("weather", "Weather", LivingIconCategory.CORE, "weather.webp", "eaa0f762b69909b5825d56ecefc276d7361b4b605e69bcf8a62c2f1927db7dd3", 104, 101, 920, 923),
+    RECORDER("recorder", "Recorder", LivingIconCategory.CORE, "recorder.webp", "a33953d7dbc781bfea88ab7ccbf902cfdbba2984d8275e7b50f126616e6cc272", 104, 101, 920, 923),
+    NOTES("notes", "Notes", LivingIconCategory.CORE, "notes.webp", "d9d15e76f5c1896ea84586434a30285c23bef549d9ef3e690f61569d19eec591", 104, 101, 920, 923),
+    MAIL("mail", "Mail", LivingIconCategory.CORE, "mail.webp", "6d0b9e556596e284693e19449dba952b4c8757232af1fed00f85efce630a3193", 104, 101, 920, 923),
+    DOWNLOADS("downloads", "Downloads", LivingIconCategory.CORE, "downloads.webp", "df4952ebcb9bdf99747482d5c6ef005f20fc3eb40ca90354e1f4b0d476a86223", 104, 101, 920, 923),
+    APP_STORE("app_store", "App Store / Play Store", LivingIconCategory.CORE, "app_store.webp", "0492820062bbbf93f2dc08a2c326c02610fab4dc01ff8a98b257d747bc47ed81", 104, 101, 920, 923),
+    BATTERY("battery", "Battery", LivingIconCategory.CORE, "battery.webp", "a0e8bc066d9d798ee99d0ead5280d10037dd2dcfee719a378a3eb45b75ecb0b0", 104, 101, 920, 923),
+    WHATSAPP("whatsapp", "WhatsApp", LivingIconCategory.POPULAR, "whatsapp.webp", "449dafe57c6c08923a6c56828c7918359bd0867bbdee843da6dd7d287d534d2e", 108, 101, 915, 923),
+    INSTAGRAM("instagram", "Instagram", LivingIconCategory.POPULAR, "instagram.webp", "49fc74b7ccb7f6ca534a2ee014be8a7143cd29bf7a6b9feab5d06f02cdd1bcc2", 104, 101, 919, 923),
+    YOUTUBE("youtube", "YouTube", LivingIconCategory.POPULAR, "youtube.webp", "356c4f9838740a0d7c994467f186d147220a9ce55c4e60478bc0d86d48829db0", 104, 101, 919, 923),
+    SPOTIFY("spotify", "Spotify", LivingIconCategory.POPULAR, "spotify.webp", "8faf203999eee66fc890f4c952e8c72e8f379d6131f9436ef54d60bdcd1dce0f", 104, 101, 920, 923),
+    TELEGRAM("telegram", "Telegram", LivingIconCategory.POPULAR, "telegram.webp", "ca6ecec10e29967858be68b2ae467e995804806ab70a1294bc8d1223f80c7adb", 104, 101, 920, 923),
+    DISCORD("discord", "Discord", LivingIconCategory.POPULAR, "discord.webp", "8742ef3fffd35ab2063ec22c30ed5042cd93e9a879ce8c93dd60616057f3d39d", 104, 101, 920, 923),
+    GMAIL("gmail", "Gmail", LivingIconCategory.POPULAR, "gmail.webp", "9e973780ebd318b1e10add7af5f61ea3035ef42144736ebf0ce56ad4bec0a4fa", 101, 102, 923, 922),
+    GOOGLE_DRIVE("google_drive", "Google Drive", LivingIconCategory.POPULAR, "google_drive.webp", "66da651e5a6ed61b721846f10c01728375ad930cc97f32e02f64656b67cf2335", 104, 101, 920, 923),
+    GOOGLE_CHROME("google_chrome", "Google Chrome", LivingIconCategory.POPULAR, "google_chrome.webp", "b1c2b58e1512392c307889bd14f7b8198cb49a87d4c5645f0699f6198e119694", 101, 106, 923, 918),
+    GOOGLE_PHOTOS("google_photos", "Google Photos", LivingIconCategory.POPULAR, "google_photos.webp", "2a710a3211e6785612615ef6f38f1318082906cf35cd24a56853a4cba7fa1649", 104, 101, 919, 923);
 
     val assetPath: String get() = "$ASSET_DIRECTORY/$filename"
 

@@ -1,6 +1,5 @@
 package com.lumaos.pro.launcher.vault.platform
 
-import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import com.lumaos.pro.launcher.core.util.LumaLog
@@ -12,7 +11,11 @@ import javax.crypto.Mac
 import javax.crypto.SecretKey
 
 /**
- * Keystore-backed authenticator for `guard.json`.
+ * An HMAC key that cannot leave this phone.
+ *
+ * Vault has two: one authenticates `guard.json` (below), the other ties the PIN to
+ * the phone ([PIN_KEY_ALIAS], used by
+ * [com.lumaos.pro.launcher.vault.core.VaultKeyring.wrapWithPin]).
  *
  * An HMAC-SHA-256 key is generated inside the Android Keystore with
  * `PURPOSE_SIGN | PURPOSE_VERIFY`. Its bytes are never returned to the app, so the
@@ -39,31 +42,32 @@ import javax.crypto.SecretKey
  * edited or replayed from another device through the filesystem alone", not
  * "cannot be defeated by a compromised OS".
  */
-class VaultGuardSigner(private val context: Context) : VaultGuardAuthenticator {
+class VaultGuardSigner(private val alias: String = KEY_ALIAS) : VaultGuardAuthenticator {
 
     private val keyStore: KeyStore by lazy {
         KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
     }
 
-    override fun isInitialised(): Boolean = runCatching { keyStore.containsAlias(KEY_ALIAS) }
+    override fun isInitialised(): Boolean = runCatching { keyStore.containsAlias(alias) }
         .getOrDefault(false)
 
     override fun ensureInitialised() {
-        if (isInitialised()) return
         try {
+            // Not isInitialised(), which reads a Keystore error as "no key": generating
+            // one then would replace a key that something still depends on.
+            if (keyStore.containsAlias(alias)) return
             val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_HMAC_SHA256, ANDROID_KEYSTORE)
             generator.init(
-                KeyGenParameterSpec.Builder(KEY_ALIAS, KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_VERIFY)
+                KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_VERIFY)
                     .build()
             )
             generator.generateKey()
-            LumaLog.i("Vault throttle signing key created in the Android Keystore")
+            LumaLog.i("Vault device key created in the Android Keystore")
         } catch (e: Exception) {
-            // A device without the HMAC KeyStore algorithm is not a device the vault
-            // can be used on anyway (the PIN wrapper needs the same Keystore family),
-            // but failing to sign must never fail the unlock path itself. The guard
-            // then runs in its documented degraded mode.
-            LumaLog.e("Vault throttle signing key could not be created: ${e.javaClass.simpleName}")
+            // Failing to sign must never fail the unlock path itself: the guard then
+            // runs in its documented degraded mode, and the PIN wrapper falls back to
+            // PBKDF2 alone.
+            LumaLog.e("Vault device key could not be created: ${e.javaClass.simpleName}")
         }
     }
 
@@ -79,14 +83,14 @@ class VaultGuardSigner(private val context: Context) : VaultGuardAuthenticator {
     }
 
     private fun loadKey(): SecretKey {
-        val key = keyStore.getKey(KEY_ALIAS, null) as? SecretKey
-            ?: throw IllegalStateException("Throttle signing key is unavailable")
+        val key = keyStore.getKey(alias, null) as? SecretKey
+            ?: throw IllegalStateException("Device key is unavailable")
         // A Keystore key must never export its bytes; if it does, this is a software
         // provider and the tag would be forgeable, so refuse it rather than pretend.
         if (key.encoded != null) {
             val bytes = key.encoded
             bytes.fill(0)
-            throw IllegalStateException("Throttle signing key is not hardware protected")
+            throw IllegalStateException("Device key is not hardware protected")
         }
         return key
     }
@@ -97,5 +101,11 @@ class VaultGuardSigner(private val context: Context) : VaultGuardAuthenticator {
 
         /** One vault per install, so one alias; the vault id is bound into the MAC. */
         private const val KEY_ALIAS = "lumaos.vault.throttle"
+
+        /**
+         * The key behind the PIN. Never deleted and never replaced: a new key under
+         * this name would turn the right PIN into a wrong one.
+         */
+        const val PIN_KEY_ALIAS = "lumaos.vault.pin"
     }
 }

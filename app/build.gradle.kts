@@ -116,6 +116,9 @@ android {
             // Robolectric needs the real merged resources: inflating
             // activity_home.xml is part of what these tests verify.
             isIncludeAndroidResources = true
+            // The Vault's own tests run its real manager on a plain JVM. The few Android
+            // calls around it (media, content resolver) answer with defaults there.
+            isReturnDefaultValues = true
         }
     }
 }

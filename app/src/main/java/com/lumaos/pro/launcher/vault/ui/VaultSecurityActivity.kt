@@ -29,7 +29,9 @@ class VaultSecurityActivity : VaultScreenActivity() {
 
     private lateinit var container: LinearLayout
     private val biometricGate: VaultBiometricGate by lazy { VaultBiometricGate(this) }
-    private var pendingBackupUri: android.net.Uri? = null
+
+    /** A restore locks the Vault itself. This screen stays, to say how it ended. */
+    private var restoring = false
 
     override fun onCreateContent(): View {
         val scroll = ScrollView(this).apply { isFillViewport = true }
@@ -41,7 +43,13 @@ class VaultSecurityActivity : VaultScreenActivity() {
 
     override fun onResume() {
         super.onResume()
-        if (manager.session.isUnlocked) render()
+        if (manager.session.isUnlocked && !restoring) render()
+    }
+
+    override fun requiresUnlockedVault(): Boolean = !restoring
+
+    override fun onVaultLocked() {
+        if (!restoring) super.onVaultLocked()
     }
 
     // ------------------------------------------------------------------
@@ -104,33 +112,46 @@ class VaultSecurityActivity : VaultScreenActivity() {
                 val current = charsOf(currentField)
                 val next = charsOf(newField)
                 val confirmation = charsOf(confirmField)
-                try {
-                    if (!next.contentEquals(confirmation)) {
-                        toast("The new PINs do not match.")
-                        return@setPositiveButton
-                    }
-                    io({ manager.changePin(current, next) }) { result ->
-                        when (val outcome = result.getOrNull()) {
-                            VaultManager.PinChangeResult.Success -> {
-                                toast("PIN changed. Your files were not re-encrypted - only the key wrapper changed.")
-                                render()
-                            }
-                            VaultManager.PinChangeResult.WrongCurrentPin -> toast("That current PIN is not right.")
-                            is VaultManager.PinChangeResult.InvalidNewPin -> toast("That new PIN is too easy to guess. Try another.")
-                            else -> toast("The PIN could not be changed.")
-                        }
-                    }
-                } finally {
+                for (field in listOf(currentField, newField, confirmField)) field.text?.clear()
+                val same = next.contentEquals(confirmation)
+                confirmation.fill('\u0000')
+                if (same) {
+                    changePin(current, next)
+                } else {
                     current.fill('\u0000')
                     next.fill('\u0000')
-                    confirmation.fill('\u0000')
-                    currentField.text?.clear()
-                    newField.text?.clear()
-                    confirmField.text?.clear()
+                    toast("The new PINs do not match.")
                 }
             }
             .setNegativeButton("Cancel", null)
             .show()
+    }
+
+    /**
+     * Changes the PIN and wipes both arrays when that is done.
+     *
+     * The wiping belongs to the work. Done here, it would come first: the work runs
+     * later, on the Vault's lane, and would find two PINs made of zeros.
+     */
+    private fun changePin(current: CharArray, next: CharArray) {
+        save("Your PIN was not changed. The old one still works.", {
+            try {
+                manager.changePin(current, next)
+            } finally {
+                current.fill('\u0000')
+                next.fill('\u0000')
+            }
+        }) { result ->
+            when (result.getOrNull()) {
+                VaultManager.PinChangeResult.Success -> {
+                    toast("PIN changed. Your files were not re-encrypted - only the key wrapper changed.")
+                    render()
+                }
+                VaultManager.PinChangeResult.WrongCurrentPin -> toast("That current PIN is not right.")
+                is VaultManager.PinChangeResult.InvalidNewPin -> toast("That new PIN is too easy to guess. Try another.")
+                else -> toast("The PIN could not be changed.")
+            }
+        }
     }
 
     /** Copies a field's digits into a buffer the caller can wipe. */
@@ -222,19 +243,8 @@ class VaultSecurityActivity : VaultScreenActivity() {
     private fun confirmRotate() {
         android.app.AlertDialog.Builder(this)
             .setTitle("Issue a new recovery key?")
-            .setMessage("Your current recovery key will stop opening this Vault. Write the new one down; if you lose it and forget your PIN, the content is gone.")
-            .setPositiveButton("Issue new key") {
-                _, _ ->
-                io({ manager.rotateRecoveryKey() }) { result ->
-                    val code = result.getOrNull()
-                    if (code == null) {
-                        toast("A new recovery key could not be created.")
-                    } else {
-                        showRecoveryKey(code)
-                    }
-                    render()
-                }
-            }
+            .setMessage("Your current recovery key will stop opening this Vault once you confirm that you saved the new one. If you lose it and forget your PIN, the content is gone.")
+            .setPositiveButton("Issue new key") { _, _ -> showRecoveryKey(manager.newRecoveryCode()) }
             .setNegativeButton("Cancel", null)
             .show()
     }
@@ -253,13 +263,28 @@ class VaultSecurityActivity : VaultScreenActivity() {
                 VaultDesign.dp(this@VaultSecurityActivity, VaultDesign.spaceMD)
             )
             background = VaultDesign.surfaceDrawable(this@VaultSecurityActivity, VaultDesign.colorCardStrong, VaultDesign.radiusLarge)
+            // Writing this down takes longer than most screens stay on.
+            keepScreenOn = true
         }
         android.app.AlertDialog.Builder(this)
             .setTitle("Your new recovery key")
             .setView(field)
-            .setMessage("Write this down now. It is shown once, and it is not stored anywhere in readable form.")
-            .setPositiveButton("I have saved it", null)
+            .setMessage("Write this down now. It is shown once, and it is not stored anywhere in readable form. Until you confirm, your current key stays the one that works.")
+            .setPositiveButton("I have saved it") { _, _ -> replaceRecoveryKey(code) }
+            .setNegativeButton("Keep the current key", null)
+            .setCancelable(false)
+            .create()
+            // A dialog is a window of its own and does not inherit this from the screen.
+            .apply { window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE) }
             .show()
+    }
+
+    private fun replaceRecoveryKey(code: String) {
+        val failure = "The new recovery key was not accepted. Your previous one still works."
+        save(failure, { manager.replaceRecoveryKey(code) }) { result ->
+            toast(if (result.isSuccess) "The new recovery key now opens this Vault. Destroy the old one." else failure)
+            render()
+        }
     }
 
     private fun explainLoss() {
@@ -352,7 +377,10 @@ class VaultSecurityActivity : VaultScreenActivity() {
         if (resultCode != RESULT_OK) return
         val uri = data?.data ?: return
         when (requestCode) {
-            REQUEST_BACKUP -> runBackup(uri)
+            REQUEST_BACKUP -> {
+                keepAccess(uri, write = true)
+                runBackup(uri)
+            }
             REQUEST_RESTORE -> promptRestore(uri)
             else -> super.onActivityResult(requestCode, resultCode, data)
         }
@@ -361,7 +389,7 @@ class VaultSecurityActivity : VaultScreenActivity() {
     private fun runBackup(uri: android.net.Uri) {
         val busy = VaultUi.busyRow(this, "Encrypting and verifying your backup…")
         container.addView(busy)
-        io({ manager.backupTo(uri, uri.lastPathSegment) }) { result ->
+        save("The backup did not complete. Nothing is claimed as protected.", { manager.backupTo(uri, uri.lastPathSegment) }) { result ->
             container.removeView(busy)
             if (result.isSuccess) {
                 val bytes = result.getOrNull()?.bytes ?: 0L
@@ -414,22 +442,44 @@ class VaultSecurityActivity : VaultScreenActivity() {
                         toast("That recovery key is not complete.")
                         return@setPositiveButton
                     }
-                    val busy = VaultUi.busyRow(this, "Verifying and restoring…")
-                    container.addView(busy)
-                    io({ manager.restoreFrom(uri, code, pin) }) { restoreResult ->
-                        container.removeView(busy)
-                        when (val outcome = restoreResult.getOrNull()) {
-                            is VaultManager.RestoreResult.Success ->
-                                toast("Vault restored from backup. ${outcome.itemCount} item(s) are available again.")
-                            VaultManager.RestoreResult.WrongRecoveryKey -> toast("That recovery key does not open this backup.")
-                            VaultManager.RestoreResult.Corrupt -> toast("This backup is damaged and was not restored.")
-                            else -> toast("The restore did not finish. The previous Vault is untouched.")
-                        }
-                        render()
+                    if (VaultPinPolicy.validate(pin) !is VaultPinPolicy.Result.Ok) {
+                        toast("That new PIN is too easy to guess. Try another.")
+                        return@setPositiveButton
                     }
+                    restore(uri, code, pin)
                 }
                 .setNegativeButton("Cancel", null)
                 .show()
+        }
+    }
+
+    private fun restore(uri: android.net.Uri, code: String, pin: String) {
+        restoring = true
+        container.removeAllViews()
+        container.addView(header("Security Centre", "The Vault is locked while it is being restored"))
+        container.addView(VaultUi.busyRow(this, "Verifying and restoring…"))
+        io({
+            val outcome = runCatching { manager.restoreFrom(uri, code, pin) }.getOrNull()
+            // Whether or not this screen is still there: the answer decides which PIN works.
+            notice(
+                when (outcome) {
+                    is VaultManager.RestoreResult.Success ->
+                        "Vault restored from backup. ${outcome.itemCount} item(s) are available again, with your new PIN."
+                    VaultManager.RestoreResult.WrongRecoveryKey ->
+                        "That recovery key does not open this backup. The previous Vault is untouched."
+                    VaultManager.RestoreResult.Corrupt ->
+                        "This backup is damaged and was not restored. The previous Vault is untouched."
+                    else -> "The restore did not finish. The previous Vault is untouched."
+                }
+            )
+        }) {
+            restoring = false
+            if (manager.session.isUnlocked) {
+                render()
+            } else {
+                openLockScreen()
+                finish()
+            }
         }
     }
 

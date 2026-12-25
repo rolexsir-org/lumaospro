@@ -2,7 +2,6 @@ package com.lumaos.pro.launcher.icons
 
 import com.lumaos.pro.launcher.backup.MiniJson
 import java.io.File
-import java.nio.ByteBuffer
 import java.security.MessageDigest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -10,7 +9,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Verifies the physical integrity, SHA-256 digests, PNG RGBA transparency
+ * Verifies the physical integrity, SHA-256 digests, WebP size and transparency
  * headers, and manifest consistency of all 30 bundled LumaOS Pro Living Icons.
  */
 class LivingIconsAssetIntegrityTest {
@@ -25,7 +24,7 @@ class LivingIconsAssetIntegrityTest {
     }
 
     @Test
-    fun `all 30 Living Icons exist as 1024x1024 8-bit RGBA PNGs matching verified SHA-256`() {
+    fun `all 30 Living Icons exist as 1024x1024 WebP with transparency matching verified SHA-256`() {
         val dir = assetsRoot()
         assertEquals(30, LivingIconId.entries.size)
         assertEquals(20, LivingIconId.byCategory(LivingIconCategory.CORE).size)
@@ -35,28 +34,15 @@ class LivingIconsAssetIntegrityTest {
             val file = File(dir, icon.filename)
             assertTrue("Missing Living Icon asset: ${file.path}", file.isFile)
             val bytes = file.readBytes()
-            assertTrue("Asset unexpectedly small: ${icon.filename}", bytes.size > 100_000)
+            assertTrue("Asset unexpectedly small: ${icon.filename}", bytes.size > 20_000)
 
-            // PNG magic header: 89 50 4E 47 0D 0A 1A 0A
-            val pngSig = byteArrayOf(
-                0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A
-            )
-            assertTrue(
-                "Invalid PNG signature in ${icon.filename}",
-                bytes.copyOfRange(0, 8).contentEquals(pngSig)
-            )
-
-            // IHDR chunk starts at byte 8: [4-byte length=13]['IHDR'][width:4][height:4][bitDepth:1][colorType:1]
-            val ihdrType = String(bytes, 12, 4, Charsets.US_ASCII)
-            assertEquals("IHDR", ihdrType)
-            val width = ByteBuffer.wrap(bytes, 16, 4).int
-            val height = ByteBuffer.wrap(bytes, 20, 4).int
-            val bitDepth = bytes[24].toInt() and 0xFF
-            val colorType = bytes[25].toInt() and 0xFF
-            assertEquals("Expected 1024px width for ${icon.filename}", 1024, width)
-            assertEquals("Expected 1024px height for ${icon.filename}", 1024, height)
-            assertEquals("Expected 8-bit channels for ${icon.filename}", 8, bitDepth)
-            assertEquals("Expected RGBA (colorType 6) for ${icon.filename}", 6, colorType)
+            // 'RIFF' [size:4] 'WEBP' 'VP8X' [chunk size:4] [flags:1] [reserved:3] [width-1:3] [height-1:3]
+            assertEquals("Not a WebP: ${icon.filename}", "RIFF", String(bytes, 0, 4, Charsets.US_ASCII))
+            assertEquals("WEBPVP8X", String(bytes, 8, 8, Charsets.US_ASCII))
+            assertEquals("Truncated: ${icon.filename}", bytes.size - 8, littleEndian(bytes, 4, 4))
+            assertTrue("Expected transparency in ${icon.filename}", bytes[20].toInt() and 0x10 != 0)
+            assertEquals("Expected 1024px width for ${icon.filename}", 1024, littleEndian(bytes, 24, 3) + 1)
+            assertEquals("Expected 1024px height for ${icon.filename}", 1024, littleEndian(bytes, 27, 3) + 1)
 
             val actualSha = sha256Hex(bytes)
             assertEquals("SHA-256 mismatch for ${icon.filename}", icon.sha256, actualSha)
@@ -87,7 +73,7 @@ class LivingIconsAssetIntegrityTest {
         val seenIds = HashSet<LivingIconId>()
         for (entry in assets) {
             val filename = entry["filename"] as String
-            val idStr = filename.removeSuffix(".png")
+            val idStr = filename.removeSuffix(".webp")
             val catalogEntry = LivingIconId.fromStorageKey(idStr)
             assertNotNull("Manifest asset '$filename' missing from LivingIconId", catalogEntry)
             catalogEntry!!
@@ -103,6 +89,17 @@ class LivingIconsAssetIntegrityTest {
         }
         assertEquals(LivingIconId.entries.toSet(), seenIds)
     }
+
+    /** As PNG they were most of the download: 28 of the app's 34 MB of resources. */
+    @Test
+    fun `the icon set stays small`() {
+        val files = assetsRoot().listFiles().orEmpty()
+        assertEquals(LivingIconId.entries.map { it.filename }.toSet() + "manifest.json", files.map { it.name }.toSet())
+        assertTrue("${files.sumOf { it.length() }} bytes", files.sumOf { it.length() } < 3_000_000)
+    }
+
+    private fun littleEndian(bytes: ByteArray, offset: Int, count: Int): Int =
+        (count - 1 downTo 0).fold(0) { value, i -> value shl 8 or (bytes[offset + i].toInt() and 0xFF) }
 
     private fun sha256Hex(bytes: ByteArray): String {
         val digest = MessageDigest.getInstance("SHA-256").digest(bytes)

@@ -21,6 +21,9 @@ package com.lumaos.pro.launcher.vault.core
  *  - copying a record in from another install fails, because that install's key is
  *    not in this device's Keystore.
  *
+ * A second key of the same kind ties the PIN to this phone: see
+ * [VaultKeyring.wrapWithPin].
+ *
  * Deliberately small, and deliberately not named after any key material: the
  * implementation lives in `vault/platform` where the Keystore is available, and the
  * policy that consumes it is pure Kotlin and unit-tested with a fake.

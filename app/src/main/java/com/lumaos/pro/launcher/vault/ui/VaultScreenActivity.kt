@@ -14,10 +14,14 @@ import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
+import androidx.annotation.RequiresApi
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import com.lumaos.pro.launcher.vault.core.VaultItem
+import com.lumaos.pro.launcher.vault.core.VaultLockedException
 import com.lumaos.pro.launcher.vault.core.VaultSession
 import com.lumaos.pro.launcher.vault.platform.VaultLifecycleGuard
 import com.lumaos.pro.launcher.vault.platform.VaultManager
@@ -37,7 +41,9 @@ import com.lumaos.pro.launcher.vault.platform.vault
  *    locked (process death, timeout, screen-off);
  *  - touch forwarding, so the idle timer measures real interaction;
  *  - a single background lane for storage work ([io]) that keeps disk and crypto
- *    off the main thread without a coroutine scope that outlives the activity.
+ *    off the main thread without a coroutine scope that outlives the activity;
+ *  - [save], the same lane for work that a lock must not stop. Whatever exists only
+ *    on a screen goes through it, at the latest from [onVaultLocking].
  */
 abstract class VaultScreenActivity : Activity(), VaultLifecycleGuard.VaultScreen {
 
@@ -45,6 +51,12 @@ abstract class VaultScreenActivity : Activity(), VaultLifecycleGuard.VaultScreen
     protected val main: Handler = Handler(Looper.getMainLooper())
 
     private val sessionListener = object : VaultSession.Listener {
+        override fun onLocking(reason: VaultSession.LockReason) {
+            // Reads the views, so only on their thread. A restore locks from the lane,
+            // and starts from a screen that has nothing to save.
+            if (Looper.myLooper() == Looper.getMainLooper()) onVaultLocking()
+        }
+
         override fun onLocked(reason: VaultSession.LockReason) {
             if (reason == VaultSession.LockReason.PROCESS_DEATH) return
             runOnUiThreadIfAlive { onVaultLocked() }
@@ -102,6 +114,13 @@ abstract class VaultScreenActivity : Activity(), VaultLifecycleGuard.VaultScreen
             insets
         }
     }
+
+    /**
+     * The vault locks as soon as this returns.
+     *
+     * A screen that holds something the vault does not have yet hands it to [save] here.
+     */
+    protected open fun onVaultLocking() {}
 
     /**
      * Called when the vault locks while this screen is showing.
@@ -173,8 +192,81 @@ abstract class VaultScreenActivity : Activity(), VaultLifecycleGuard.VaultScreen
     }
 
     // ------------------------------------------------------------------
+    // Back
+    // ------------------------------------------------------------------
+
+    private var backAction: (() -> Unit)? = null
+    private var backCallback: Any? = null
+
+    /**
+     * What the system's Back does while [action] is set. Null closes the screen as usual.
+     *
+     * Both ways are needed: Android 16 no longer calls [onBackPressed] for an app that
+     * targets it, and nothing before Android 13 knows the callback.
+     */
+    protected fun interceptBack(action: (() -> Unit)?) {
+        backAction = action
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            backCallback = Back33.replace(this, backCallback, action)
+        }
+    }
+
+    @Deprecated("Only called before Android 16; see interceptBack().")
+    override fun onBackPressed() {
+        val action = backAction
+        @Suppress("DEPRECATION")
+        if (action != null) action() else super.onBackPressed()
+    }
+
+    /** On its own, so that older versions never load a class that names the callback. */
+    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+    private object Back33 {
+        fun replace(activity: Activity, previous: Any?, action: (() -> Unit)?): Any? {
+            val dispatcher = activity.onBackInvokedDispatcher
+            if (previous is OnBackInvokedCallback) dispatcher.unregisterOnBackInvokedCallback(previous)
+            if (action == null) return null
+            val callback = OnBackInvokedCallback { action() }
+            dispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback)
+            return callback
+        }
+    }
+
+    // ------------------------------------------------------------------
     // Import and export (Storage Access Framework)
     // ------------------------------------------------------------------
+
+    final override var isWaitingForPicker = false
+        private set
+
+    override fun startActivityForResult(intent: Intent, requestCode: Int, options: Bundle?) {
+        super.startActivityForResult(intent, requestCode, options)
+        // Only pickers are asked for a result here. Set after the call, which throws when
+        // there is none; startActivity() comes through here as well, with -1.
+        if (requestCode >= 0) isWaitingForPicker = true
+    }
+
+    override fun onStart() {
+        super.onStart()
+        isWaitingForPicker = false
+    }
+
+    /**
+     * Keeps access to a picked file after this screen is gone.
+     *
+     * The access that comes with the answer ends with the screen, and a lock closes the
+     * screen while the work goes on.
+     */
+    protected fun keepAccess(uri: Uri, write: Boolean = false) {
+        val mode = Intent.FLAG_GRANT_READ_URI_PERMISSION or
+            if (write) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0
+        runCatching { contentResolver.takePersistableUriPermission(uri, mode) }
+    }
+
+    private fun releaseAccess(uri: Uri) {
+        runCatching {
+            contentResolver.releasePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+    }
 
     private var pendingExportItem: VaultItem? = null
 
@@ -232,24 +324,41 @@ abstract class VaultScreenActivity : Activity(), VaultLifecycleGuard.VaultScreen
             }
             VaultActions.BaseRequest.IMPORT -> {
                 val uris = collectUris(data)
-                if (uris.isEmpty()) return
-                io({
-                    var imported = 0
-                    for (uri in uris) {
-                        val described = VaultActions.describe(this, uri) ?: continue
-                        manager.importUri(described.uri, described.name, described.mimeType)
-                        imported++
-                    }
-                    imported
-                }) { result ->
-                    val count = result.getOrNull() ?: 0
-                    if (count == 0) {
-                        Toast.makeText(this, "The import did not finish. Nothing was added to the Vault.", Toast.LENGTH_LONG).show()
-                    } else {
-                        onImportFinished(count)
-                    }
-                }
+                if (uris.isNotEmpty()) importAll(uris)
             }
+        }
+    }
+
+    /**
+     * Imports a selection as one piece of work: a lock in the middle must not leave out
+     * files that the user believes are inside.
+     */
+    private fun importAll(uris: List<Uri>) {
+        // Android 10 and older keep 128 of these per app and then drop the oldest, which
+        // is where the backup is written.
+        val kept = uris.take(MAX_KEPT_IMPORTS)
+        kept.forEach { keepAccess(it) }
+        save(NOTHING_IMPORTED, {
+            val added = uris.count { uri ->
+                runCatching {
+                    val described = checkNotNull(VaultActions.describe(this, uri))
+                    manager.importUri(described.uri, described.name, described.mimeType)
+                }.isSuccess
+            }
+            kept.forEach { releaseAccess(it) }
+            when (val missing = uris.size - added) {
+                0 -> Unit
+                uris.size -> notice(NOTHING_IMPORTED)
+                else -> notice("$missing of ${uris.size} files could not be added to the Vault. Keep the originals.")
+            }
+            added
+        }) { result ->
+            val added = result.getOrElse {
+                kept.forEach { uri -> releaseAccess(uri) }
+                notice(NOTHING_IMPORTED)
+                0
+            }
+            if (added > 0) onImportFinished(added)
         }
     }
 
@@ -275,6 +384,33 @@ abstract class VaultScreenActivity : Activity(), VaultLifecycleGuard.VaultScreen
             val result = runCatching(work)
             main.post { if (!isFinishing && !isDestroyed) then(result) }
         }
+    }
+
+    /**
+     * [io] for work that must not be lost: once this returns, a lock no longer stops it.
+     *
+     * @param failure what to tell the user when it fails after this screen has closed.
+     *   Until then [then] hears about it.
+     */
+    internal fun <T> save(failure: String, work: () -> T, then: (Result<T>) -> Unit) {
+        fun deliver(result: Result<T>) {
+            main.post {
+                when {
+                    !isFinishing && !isDestroyed -> then(result)
+                    result.isFailure -> notice(failure)
+                }
+            }
+        }
+        try {
+            manager.accept { deliver(runCatching(work)) }
+        } catch (e: VaultLockedException) {
+            deliver(Result.failure(e))
+        }
+    }
+
+    /** Tells the user something whether or not this screen is still there. */
+    protected fun notice(message: String) {
+        main.post { Toast.makeText(applicationContext, message, Toast.LENGTH_LONG).show() }
     }
 
     /** Short, non-sensitive user feedback. Never used for anything private. */
@@ -335,4 +471,9 @@ abstract class VaultScreenActivity : Activity(), VaultLifecycleGuard.VaultScreen
                 addView(VaultUi.caption(this@VaultScreenActivity, subtitle))
             }
         }
+
+    private companion object {
+        const val MAX_KEPT_IMPORTS = 100
+        const val NOTHING_IMPORTED = "The import did not finish. Nothing was added to the Vault."
+    }
 }

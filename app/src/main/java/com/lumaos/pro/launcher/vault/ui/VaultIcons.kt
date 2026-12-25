@@ -12,7 +12,7 @@ import com.lumaos.pro.launcher.icons.ThemeIconPack
  * Vault's icons.
  *
  * The launcher already ships a hand-drawn "living icons" set
- * (the PNGs under `assets/living_icons`), and Vault reuses those drawings rather than
+ * (the images under `assets/living_icons`), and Vault reuses those drawings rather than
  * introducing a second icon language: the private camera looks like the camera the
  * user already recognises, the private gallery like Photos, and so on. Anything
  * without an equivalent in that set (the security centre, the scanner) borrows the
@@ -23,9 +23,9 @@ object VaultIcons {
     private val cache = HashMap<String, Drawable?>()
 
     fun of(context: Context, name: String): Drawable? {
+        val id = LivingIconId.fromStorageKey(name) ?: return null
         val pack = ThemeIconPack.forTheme(ThemedUiIcons.activeTheme(context))
-        val id = LivingIconId.fromStorageKey(name)
-        if (pack != null && id != null) {
+        if (pack != null) {
             val size = (24 * context.resources.displayMetrics.density).toInt()
             return ThemeGlyphDrawable(pack, null, size, id).apply {
                 setTint(VaultDesign.colorTextPrimary)
@@ -33,7 +33,7 @@ object VaultIcons {
         }
         return cache.getOrPut(name) {
             runCatching {
-                context.assets.open("living_icons/$name.png").use { stream ->
+                context.assets.open(id.assetPath).use { stream ->
                     Drawable.createFromStream(stream, null)
                 }
             }.getOrNull()
@@ -52,7 +52,7 @@ object VaultIcons {
      * The eye-with-a-slash vector from the launcher's icon set, tinted to match the
      * text colour so it sits beside the other Vault tiles. This one is a vector
      * (there is no living_icons drawing for it), which is why it is tinted here
-     * rather than loaded as a finished PNG.
+     * rather than loaded as a finished image.
      */
     fun hiddenApps(context: Context): Drawable? = runCatching {
         ThemedUiIcons.drawable(context, R.drawable.ic_rx_hide)

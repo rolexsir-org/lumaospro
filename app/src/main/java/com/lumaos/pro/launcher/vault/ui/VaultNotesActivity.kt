@@ -7,6 +7,7 @@ import android.view.ViewGroup
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import androidx.core.widget.doAfterTextChanged
 import com.lumaos.pro.launcher.vault.core.VaultItem
 import com.lumaos.pro.launcher.vault.core.VaultItemKind
 
@@ -16,34 +17,59 @@ import com.lumaos.pro.launcher.vault.core.VaultItemKind
  * The body is an encrypted object like any other file, and the editor is built to
  * keep it that way: no autofill, no personalised suggestions, no saving of the
  * field state into the activity bundle, and no preview text anywhere outside this
- * screen. Saving happens when the user leaves the note, and a failed save never
- * replaces the previous version - the old ciphertext is only deleted after the new
- * one is committed.
+ * screen.
+ *
+ * Every way of leaving a note saves it: Back, another app, or the Vault locking. A
+ * failed save never replaces the previous version - the old ciphertext is only deleted
+ * after the new one is committed - and never closes the editor.
  */
 class VaultNotesActivity : VaultScreenActivity() {
 
     private lateinit var container: LinearLayout
-    private var editing: VaultItem? = null
-    private var dirty = false
+
+    /** The open note, or null while the list is showing. */
+    private var editor: Editor? = null
+
+    private class Editor(val draft: VaultNoteDraft, val title: EditText, val body: EditText)
+
+    /** An open note on its way to the next instance of this screen. In memory only. */
+    private class Handover(val draft: VaultNoteDraft, val title: String, val body: String)
 
     override fun onCreateContent(): View {
         val scroll = ScrollView(this).apply { isFillViewport = true }
         container = scrollColumn()
         scroll.addView(container)
-        render()
+        val open = lastNonConfigurationInstance as? Handover
+        if (open != null) showEditor(open.draft, open.title, open.body) else render()
         return scroll
     }
 
     override fun onResume() {
         super.onResume()
-        if (manager.session.isUnlocked && editing == null) render()
+        if (manager.session.isUnlocked && editor == null) render()
     }
 
+    override fun onStop() {
+        // Android may end this process at any moment from here on.
+        keepText()
+        super.onStop()
+    }
+
+    override fun onVaultLocking() {
+        keepText()
+        // Handed over: what happens to this screen now no longer concerns the note.
+        editor = null
+    }
+
+    override fun onRetainNonConfigurationInstance(): Any? =
+        editor?.let { Handover(it.draft, it.title.text.toString(), it.body.text.toString()) }
+
     private fun render() {
-        editing = null
+        editor = null
+        interceptBack(null)
         container.removeAllViews()
         container.addView(header("Notes", "Text that never leaves the Vault") { finish() })
-        container.addView(VaultUi.primaryButton(this, "New note") { openEditor(null) })
+        container.addView(VaultUi.primaryButton(this, "New note") { openNote(null) })
 
         val notes = manager.items(setOf(VaultItemKind.NOTE))
         container.addView(VaultUi.spacer(this, VaultDesign.spaceLG))
@@ -61,32 +87,39 @@ class VaultNotesActivity : VaultScreenActivity() {
         for (note in notes) {
             container.addView(
                 VaultUi.tile(this, VaultIcons.notes(this), note.name, "Encrypted · tap to open") {
-                    openEditor(note)
+                    openNote(note)
                 }
             )
         }
     }
 
-    private fun openEditor(note: VaultItem?) {
-        editing = note
-        dirty = false
+    private fun openNote(note: VaultItem?) {
+        val body = if (note == null) "" else runCatching { manager.readNote(note) }.getOrElse {
+            // An empty editor in its place would overwrite the note at the first save.
+            toast("This note could not be opened. It has not been changed.")
+            return
+        }
+        showEditor(VaultNoteDraft(manager, note, body), note?.name.orEmpty(), body)
+    }
+
+    private fun showEditor(draft: VaultNoteDraft, title: String, body: String) {
         container.removeAllViews()
         container.addView(
             header(
-                if (note == null) "New note" else "Edit note",
+                if (draft.isNew) "New note" else "Edit note",
                 "Saved by leaving this screen",
                 onBack = { saveAndClose() }
             )
         )
 
-        val titleField = privateField("Title").apply { setText(note?.name ?: "") }
+        val titleField = privateField("Title").apply { setText(title) }
         container.addView(titleField, matchWidth())
 
         val bodyField = privateField("Write something private…").apply {
             minLines = 8
             gravity = Gravity.TOP
             setSingleLine(false)
-            setText(if (note == null) "" else runCatching { manager.readNote(note) }.getOrDefault(""))
+            setText(body)
             setPadding(
                 VaultDesign.dp(this@VaultNotesActivity, VaultDesign.spaceMD),
                 VaultDesign.dp(this@VaultNotesActivity, VaultDesign.spaceMD),
@@ -103,7 +136,13 @@ class VaultNotesActivity : VaultScreenActivity() {
         container.addView(bodyField, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
         container.addView(VaultUi.primaryButton(this, "Save and close") { saveAndClose() })
-        container.addView(VaultUi.secondaryButton(this, "Discard") { render() })
+        container.addView(VaultUi.secondaryButton(this, "Discard") { discard() })
+
+        // Typing never reaches this window, only the keyboard's, so without this the
+        // Vault would time out in the middle of a sentence.
+        for (field in listOf(titleField, bodyField)) field.doAfterTextChanged { manager.session.touch() }
+        editor = Editor(draft, titleField, bodyField)
+        interceptBack { saveAndClose() }
     }
 
     /**
@@ -170,34 +209,48 @@ class VaultNotesActivity : VaultScreenActivity() {
     private fun matchWidth(): LinearLayout.LayoutParams =
         LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
 
+    /** Saves what has been typed so far and leaves the note open. */
+    private fun keepText() {
+        val open = editor ?: return
+        saveText(open) { result -> if (result.isFailure) toast(NOT_SAVED) }
+    }
+
     private fun saveAndClose() {
-        // Read the fields from the current hierarchy, then re-render on the result.
-        val titleField = findEditText(container, 0)
-        val bodyField = findEditText(container, 1)
-        val title = titleField?.text?.toString()?.trim().orEmpty().ifBlank { "Untitled note" }
-        val body = bodyField?.text?.toString().orEmpty()
-        val existing = editing
-        if (existing == null && body.isBlank()) {
-            render()
-            return
-        }
-        io({
-            if (existing == null) manager.addNote(title, body) else manager.updateNote(existing, title, body)
-        }) { result ->
-            if (result.isFailure) {
-                android.widget.Toast.makeText(this, "The note could not be saved. Nothing was lost.", android.widget.Toast.LENGTH_LONG).show()
+        val open = editor ?: return
+        // Anything typed while this is on its way would be lost when the note closes.
+        setEditable(open, false)
+        saveText(open) { result ->
+            if (editor !== open) return@saveText
+            if (result.isSuccess) {
+                render()
+            } else {
+                setEditable(open, true)
+                toast(NOT_SAVED)
             }
-            render()
         }
     }
 
-    private fun findEditText(parent: ViewGroup, index: Int): EditText? {
-        val found = ArrayList<EditText>()
-        fun walk(view: View) {
-            if (view is EditText) found.add(view)
-            if (view is ViewGroup) for (i in 0 until view.childCount) walk(view.getChildAt(i))
+    private fun saveText(open: Editor, then: (Result<Unit>) -> Unit) {
+        val title = open.title.text.toString()
+        val body = open.body.text.toString()
+        save("Your last change to a note could not be saved.", { open.draft.save(title, body) }, then)
+    }
+
+    private fun setEditable(open: Editor, editable: Boolean) {
+        open.title.isEnabled = editable
+        open.body.isEnabled = editable
+    }
+
+    private fun discard() {
+        val open = editor ?: return
+        render()
+        save("The note could not be put back as it was.", { open.draft.discard() }) { result ->
+            if (result.isFailure) toast("The note could not be put back as it was.")
+            if (editor == null) render()
         }
-        walk(parent)
-        return found.getOrNull(index)
+    }
+
+    private companion object {
+        const val NOT_SAVED = "The note could not be saved. Your text is still here."
     }
 }

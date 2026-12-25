@@ -8,9 +8,11 @@ import com.lumaos.pro.launcher.vault.core.VaultAutoLock
 import com.lumaos.pro.launcher.vault.core.VaultBackup
 import com.lumaos.pro.launcher.vault.core.VaultCrypto
 import com.lumaos.pro.launcher.vault.core.VaultCryptoException
+import com.lumaos.pro.launcher.vault.core.VaultDeviceKeyException
 import com.lumaos.pro.launcher.vault.core.VaultEncoding
 import com.lumaos.pro.launcher.vault.core.VaultEventType
 import com.lumaos.pro.launcher.vault.core.VaultFiles
+import com.lumaos.pro.launcher.vault.core.VaultGuardAuthenticator
 import com.lumaos.pro.launcher.vault.core.VaultConcealment
 import com.lumaos.pro.launcher.vault.core.HiddenApp
 import com.lumaos.pro.launcher.vault.core.VaultHiddenApp
@@ -19,6 +21,7 @@ import com.lumaos.pro.launcher.vault.core.VaultItem
 import com.lumaos.pro.launcher.vault.core.VaultItemKind
 import com.lumaos.pro.launcher.vault.core.VaultKeyFile
 import com.lumaos.pro.launcher.vault.core.VaultKeyring
+import com.lumaos.pro.launcher.vault.core.VaultLockedException
 import com.lumaos.pro.launcher.vault.core.VaultMetadataStore
 import com.lumaos.pro.launcher.vault.core.VaultObjectReader
 import com.lumaos.pro.launcher.vault.core.VaultObjectStore
@@ -28,18 +31,22 @@ import com.lumaos.pro.launcher.vault.core.VaultRecoveryCode
 import com.lumaos.pro.launcher.vault.core.VaultSession
 import com.lumaos.pro.launcher.vault.core.VaultUnlockGuard
 import com.lumaos.pro.launcher.vault.core.VaultWrappedKey
+import com.lumaos.pro.launcher.vault.core.VaultWrongRecoveryKeyException
 import java.io.File
 import java.io.FileInputStream
 import java.io.InputStream
 import java.io.OutputStream
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import javax.crypto.Cipher
+import kotlinx.coroutines.flow.update
 
 /**
  * The single entry point to LumaOS Vault.
  *
- * Everything the UI can do goes through this class, which keeps three invariants
+ * Everything the UI can do goes through this class, which keeps four invariants
  * in one place instead of spread over seven screens:
  *
  *  1. **No key, no data.** Every read and write requires an unlocked
@@ -52,13 +59,30 @@ import javax.crypto.Cipher
  *  3. **Honest state.** Backup status, biometric status and recovery status are
  *     derived from what is actually on disk and in the Keystore, never cached as
  *     an optimistic flag.
+ *  4. **A lock waits for nothing and damages nothing.** Every way to lock goes
+ *     through [VaultSession], which takes the keys away at once. Work that is already
+ *     running, or was handed to [accept], finishes with the keys it started with, and
+ *     only then are the bytes wiped. Writes are serialised on this object; nothing
+ *     that only reads waits for them, so the main thread never waits for an import.
  *
  * Long operations (importing, exporting, backing up) run on [ioExecutor] and are
  * exposed as blocking calls: Vault's activities own their lifecycle and post the
  * results back to the main thread explicitly, so no coroutine scope outlives a
  * screen that has been finished.
  */
-class VaultManager(private val context: Context) {
+class VaultManager(
+    private val context: Context,
+    /** Ties the PIN to this phone. Tests on a JVM pass their own keys: there is no Keystore there. */
+    private val pinKey: VaultGuardAuthenticator = VaultGuardSigner(VaultGuardSigner.PIN_KEY_ALIAS),
+    /**
+     * Authenticates the retry throttle with a non-exportable Keystore HMAC.
+     *
+     * The record stays readable before unlock (it must be), but it can no longer be
+     * edited or deleted to reset the delay: the signer's Keystore entry outlives the
+     * file and is the witness that turns "missing" into "removed".
+     */
+    private val guardSigner: VaultGuardAuthenticator = VaultGuardSigner()
+) {
 
     companion object {
         /** Everything private lives here; `noBackupFilesDir` is never backed up. */
@@ -101,14 +125,6 @@ class VaultManager(private val context: Context) {
     val paths = VaultPaths(File(context.noBackupFilesDir, VAULT_DIR))
     val session = VaultSession()
     private val keyGuard = VaultDeviceKeyGuard(context)
-    /**
-     * Retry throttle, authenticated with a non-exportable Keystore HMAC.
-     *
-     * The record stays readable before unlock (it must be), but it can no longer be
-     * edited or deleted to reset the delay: the signer's Keystore entry outlives the
-     * file and is the witness that turns "missing" into "removed".
-     */
-    private val guardSigner: VaultGuardSigner = VaultGuardSigner(context)
 
     private val guard = VaultUnlockGuard(paths.guard, guardSigner) { readKeyFile()?.vaultId }
 
@@ -126,7 +142,20 @@ class VaultManager(private val context: Context) {
         Thread(runnable, "lumaos-vault").apply { priority = Thread.NORM_PRIORITY - 1 }
     }
 
-    private var unlocked: Unlocked? = null
+    /** The open vault. Its keys decide whether it still is: see [openVault]. */
+    private val unlocked = AtomicReference<Unlocked?>(null)
+
+    /** The vault this thread is working for, so that what it calls keeps using the same one. */
+    private val mine = ThreadLocal<Unlocked>()
+    private val acceptedCount = AtomicInteger()
+
+    init {
+        // The first listener, so that everything derived from the keys is gone before
+        // any screen hears about the lock - whoever asked for it.
+        session.addListener(object : VaultSession.Listener {
+            override fun onLocked(reason: VaultSession.LockReason) = forgetOpenVault()
+        })
+    }
 
     /**
      * Ticks whenever the set of hidden apps can have changed.
@@ -139,7 +168,7 @@ class VaultManager(private val context: Context) {
     val hiddenAppsRevision: kotlinx.coroutines.flow.StateFlow<Long> = _hiddenAppsRevision
 
     private fun bumpHiddenApps() {
-        _hiddenAppsRevision.value = _hiddenAppsRevision.value + 1
+        _hiddenAppsRevision.update { it + 1 }
     }
 
     /**
@@ -160,7 +189,7 @@ class VaultManager(private val context: Context) {
     /** Rebuilds the device-bound mirror from the authoritative index. */
     @Synchronized
     private fun mirrorHiddenApps() {
-        val current = unlocked ?: return
+        val current = openVault() ?: return
         val entries = current.index.settings.hiddenApps.map {
             VaultConcealment.Entry(it.packageName, it.className, it.userSerial, it.label)
         }
@@ -190,16 +219,95 @@ class VaultManager(private val context: Context) {
     private fun currentVaultId(): String? = readKeyFile()?.vaultId
 
     /** A lock happened while the index could still be written; record it next time. */
+    @Volatile
     private var pendingLockEvent = false
 
     /** Derived state that exists only while the vault is open. */
     private class Unlocked(
-        val vaultId: String,
-        val masterKey: ByteArray,
+        val keys: VaultSession.Keys,
         val metadata: VaultMetadataStore,
         val objects: VaultObjectStore,
-        var index: VaultIndex
-    )
+        @Volatile var index: VaultIndex
+    ) {
+        val vaultId: String get() = keys.vaultId
+        val masterKey: ByteArray get() = keys.masterKey
+    }
+
+    // ------------------------------------------------------------------
+    // Using the open vault
+    // ------------------------------------------------------------------
+
+    /**
+     * The vault the caller may use, or null while it is locked.
+     *
+     * The last case is work that began, or was accepted, before a lock: it may finish
+     * with the vault it started with.
+     */
+    private fun openVault(): Unlocked? {
+        val own = mine.get()
+        return own?.takeUnless { it.keys.isDestroyed }
+            ?: unlocked.get()?.takeUnless { it.keys.isDestroyed }
+            ?: own
+    }
+
+    /**
+     * Runs [work] with the open vault and keeps its keys intact until that is done.
+     *
+     * Throws [VaultLockedException] when the vault is locked, so nothing is ever
+     * written with keys that are gone.
+     */
+    private inline fun <T> withOpenVault(work: (Unlocked) -> T): T {
+        val current = openVault() ?: throw VaultLockedException()
+        if (!current.keys.hold()) throw VaultLockedException()
+        try {
+            if (current.keys.isDestroyed) {
+                // Locked meanwhile. The vault may have been opened, changed and locked
+                // again since: continue from what is on disk, not from memory.
+                current.index = current.metadata.read(current.vaultId) ?: throw VaultLockedException()
+            }
+            return workingFor(current) { work(current) }
+        } finally {
+            current.keys.release()
+        }
+    }
+
+    private inline fun <T> workingFor(vault: Unlocked, work: () -> T): T {
+        val before = mine.get()
+        mine.set(vault)
+        try {
+            return work()
+        } finally {
+            if (before == null) mine.remove() else mine.set(before)
+        }
+    }
+
+    /**
+     * Queues work that a lock must not stop.
+     *
+     * For everything the user has asked for that would otherwise be lost: a note, a
+     * recording, a photo. The keys are held from this call on, not from when the work
+     * starts, because it can be waiting behind a long import when the vault locks.
+     *
+     * Throws [VaultLockedException] when the vault is already locked.
+     */
+    fun accept(work: () -> Unit) {
+        val current = openVault()
+        if (current == null || !current.keys.hold()) throw VaultLockedException()
+        acceptedCount.incrementAndGet()
+        ioExecutor.execute {
+            try {
+                workingFor(current) {
+                    runCatching(work).onFailure { LumaLog.e("Vault work failed: ${it.javaClass.simpleName}") }
+                }
+            } finally {
+                acceptedCount.decrementAndGet()
+                current.keys.release()
+            }
+        }
+    }
+
+    /** True while work handed to [accept] is waiting or running. An unlock comes after it. */
+    val isSaving: Boolean get() = acceptedCount.get() > 0
 
     // ------------------------------------------------------------------
     // Status
@@ -245,7 +353,7 @@ class VaultManager(private val context: Context) {
     /** Snapshot for screens that are already unlocked. */
     fun status(): Status {
         val keyFile = readKeyFile()
-        val index = synchronized(this) { unlocked?.index }
+        val index = index()
         val biometricWrapper = keyFile?.biometric
         return Status(
             vaultCreated = keyFile != null,
@@ -263,8 +371,7 @@ class VaultManager(private val context: Context) {
     }
 
     fun backupState(): BackupState {
-        val settings = synchronized(this) { unlocked?.index?.settings }
-        val backup = settings?.backup ?: run {
+        val backup = index()?.settings?.backup ?: run {
             // Locked: the destination choice is not secret but lives in the
             // encrypted index, so "not configured" is the honest answer.
             return BackupState(BackupState.Kind.NOT_CONFIGURED, 0L, false, null)
@@ -319,6 +426,7 @@ class VaultManager(private val context: Context) {
             is VaultPinPolicy.Result.Rejected -> return CreateResult.InvalidPin(validation.reason)
             VaultPinPolicy.Result.Ok -> Unit
         }
+        val locksSeen = session.lockCount
         return try {
             paths.ensureDirectories()
             paths.clearStaging()
@@ -331,17 +439,15 @@ class VaultManager(private val context: Context) {
             val keyFile = VaultKeyFile(
                 vaultId = vaultId,
                 createdAtMs = System.currentTimeMillis(),
-                pin = VaultKeyring.wrapWithPin(masterKey, pin, vaultId, iterations = iterations),
+                pin = VaultKeyring.wrapWithPin(masterKey, pin, vaultId, iterations = iterations, deviceKey = pinKey),
                 recovery = VaultKeyring.wrapWithRecovery(masterKey, recoverySecret, vaultId),
                 biometric = null
             )
             writeKeyFile(keyFile)
             val metadata = VaultMetadataStore(paths, VaultMetadataStore.keyFor(masterKey))
             val seeded = metadata.commit(VaultIndex.empty(vaultId).withEvent(VaultEventType.CREATED))
-            val objects = VaultObjectStore(paths, masterKey)
-            unlocked = Unlocked(vaultId, masterKey, metadata, objects, seeded)
-            session.configure(seeded.settings.autoLock, seeded.settings.lockOnLeave)
-            session.unlock(VaultSession.Keys(masterKey, vaultId))
+            val keys = VaultSession.Keys(masterKey, vaultId, onWiped = metadata::destroy)
+            publish(Unlocked(keys, metadata, VaultObjectStore(paths, masterKey), seeded), locksSeen)
             // A brand-new vault gets a clean throttle record: this is the *only*
             // path allowed to reset the failure counter unconditionally, and it
             // needs the vault to have just been created. Deleting guard.json by hand
@@ -374,8 +480,7 @@ class VaultManager(private val context: Context) {
 
     /** Records that the user confirmed they stored the recovery key. */
     @Synchronized
-    fun confirmRecoverySaved() {
-        val current = unlocked ?: return
+    fun confirmRecoverySaved() = withOpenVault { current ->
         val index = current.index.withSettings(
             current.index.settings.copy(recoveryConfirmedAtMs = System.currentTimeMillis())
         )
@@ -392,7 +497,12 @@ class VaultManager(private val context: Context) {
         data class Throttled(val retryAfterMs: Long) : UnlockResult()
         data object NoPinConfigured : UnlockResult()
         data object WrongRecoveryKey : UnlockResult()
+
+        /** This way in no longer works, whatever is entered. The recovery key still does. */
         data object KeysInvalidated : UnlockResult()
+
+        /** Correct, but the vault was told to lock while this was being checked. */
+        data object LockedMeanwhile : UnlockResult()
         data class Failed(val message: String) : UnlockResult()
     }
 
@@ -417,23 +527,57 @@ class VaultManager(private val context: Context) {
      * The characters are used in place and not copied: the caller owns the array and
      * the UI wipes it as soon as this returns. Nothing derived from the PIN is
      * cached - the only value kept across calls is the calibrated iteration *count*.
+     *
+     * @param locksSeen [VaultSession.lockCount] when the user asked. The check can wait
+     *   behind a save, and a screen that went off meanwhile must stay locked.
      */
     @Synchronized
-    fun unlockWithPin(pin: CharArray): UnlockResult {
+    fun unlockWithPin(pin: CharArray, locksSeen: Long = session.lockCount): UnlockResult {
         val now = System.currentTimeMillis()
         val state = guard.state(now)
         if (state.isThrottled(now)) return UnlockResult.Throttled(state.remainingDelayMs(now))
         val keyFile = readKeyFile() ?: return UnlockResult.Failed("Vault is not set up")
         val wrapper = keyFile.pin ?: return UnlockResult.NoPinConfigured
         val masterKey = try {
-            VaultKeyring.unwrapWithPin(wrapper, pin, keyFile.vaultId)
+            VaultKeyring.unwrapWithPin(wrapper, pin, keyFile.vaultId, pinKey)
         } catch (e: VaultCryptoException) {
             val failed = guard.recordFailure(now)
             return UnlockResult.WrongPin(failed.failures, failed.remainingDelayMs(now))
+        } catch (e: VaultDeviceKeyException) {
+            // No PIN can be checked without that key, so this is not a wrong guess.
+            return UnlockResult.KeysInvalidated
         } catch (e: Exception) {
             return UnlockResult.Failed(userMessage(e))
         }
-        return completeUnlock(keyFile, masterKey, VaultEventType.UNLOCKED_PIN)
+        // An earlier build could change the PIN with a master key that a lock had just
+        // wiped. Such a wrapper opens, but not onto anything.
+        if (masterKey.all { it == 0.toByte() }) return UnlockResult.KeysInvalidated
+        val result = completeUnlock(keyFile, masterKey, VaultEventType.UNLOCKED_PIN, locksSeen)
+        if (result == UnlockResult.Success) tieToThisPhone(wrapper, pin)
+        return result
+    }
+
+    /**
+     * Upgrades a PIN wrapper written before [VaultKeyring.PIN_DEVICE_SCHEME].
+     *
+     * Not before the user has confirmed the recovery key: a phone that loses its
+     * Keystore key can only be opened with that one afterwards.
+     */
+    private fun tieToThisPhone(wrapper: VaultWrappedKey, pin: CharArray) {
+        if (wrapper.scheme == VaultKeyring.PIN_DEVICE_SCHEME) return
+        runCatching {
+            withOpenVault { current ->
+                if (current.index.settings.recoveryConfirmedAtMs == 0L) return
+                val tied = VaultKeyring.wrapWithPin(
+                    current.masterKey,
+                    pin,
+                    current.vaultId,
+                    iterations = wrapper.iterations,
+                    deviceKey = pinKey
+                )
+                if (tied.scheme == VaultKeyring.PIN_DEVICE_SCHEME) updateKeyFile { it.copy(pin = tied) }
+            }
+        }.onFailure { LumaLog.e("Vault could not be tied to this phone: ${it.javaClass.simpleName}") }
     }
 
     /** Convenience overload for callers that already hold a String. */
@@ -456,39 +600,46 @@ class VaultManager(private val context: Context) {
      * followed by [setPinAfterRecovery] so the vault again has a device-local PIN.
      */
     @Synchronized
-    fun unlockWithRecovery(code: String): UnlockResult {
+    fun unlockWithRecovery(code: String, locksSeen: Long = session.lockCount): UnlockResult {
         val keyFile = readKeyFile() ?: return UnlockResult.Failed("Vault is not set up")
-        val wrapper = keyFile.recovery ?: return UnlockResult.WrongRecoveryKey
-        val secret = VaultRecoveryCode.parse(code) ?: return UnlockResult.WrongRecoveryKey
-        val masterKey = try {
+        val masterKey = unwrapWithRecovery(keyFile, code) ?: return UnlockResult.WrongRecoveryKey
+        return completeUnlock(keyFile, masterKey, VaultEventType.UNLOCKED_RECOVERY, locksSeen)
+    }
+
+    /** The master key, or null when [code] does not open it. */
+    private fun unwrapWithRecovery(keyFile: VaultKeyFile, code: String): ByteArray? {
+        val wrapper = keyFile.recovery ?: return null
+        val secret = VaultRecoveryCode.parse(code) ?: return null
+        return try {
             VaultKeyring.unwrapWithRecovery(wrapper, secret, keyFile.vaultId)
         } catch (e: VaultCryptoException) {
-            return UnlockResult.WrongRecoveryKey
+            null
         } finally {
             VaultCrypto.zeroize(secret)
         }
-        return completeUnlock(keyFile, masterKey, VaultEventType.UNLOCKED_RECOVERY)
     }
 
     /** After a recovery unlock the vault has no usable PIN; set one now. */
     @Synchronized
     fun setPinAfterRecovery(pin: CharArray): VaultPinPolicy.Result {
-        val current = unlocked ?: return VaultPinPolicy.Result.Rejected(VaultPinPolicy.Reason.TOO_SHORT)
         val validation = VaultPinPolicy.validate(pin)
         if (validation is VaultPinPolicy.Result.Rejected) return validation
-        val keyFile = readKeyFile() ?: return VaultPinPolicy.Result.Rejected(VaultPinPolicy.Reason.TOO_SHORT)
-        writeKeyFile(
-            keyFile.copy(
-                pin = VaultKeyring.wrapWithPin(
-                    current.masterKey,
-                    pin,
-                    current.vaultId,
-                    iterations = calibratedIterations()
-                )
-            )
-        )
-        commit(current, current.index.withEvent(VaultEventType.PIN_CHANGED))
+        withOpenVault { current -> replacePin(current, pin) }
         return VaultPinPolicy.Result.Ok
+    }
+
+    /** Wraps the master key of [current] under a new PIN. The caller has validated it. */
+    private fun replacePin(current: Unlocked, pin: CharArray) {
+        val wrapper = VaultKeyring.wrapWithPin(
+            current.masterKey,
+            pin,
+            current.vaultId,
+            iterations = calibratedIterations(),
+            deviceKey = pinKey
+        )
+        updateKeyFile { it.copy(pin = wrapper) }
+        // The new PIN is in force from here on. Failing to log that is not a failed change.
+        runCatching { commit(current, current.index.withEvent(VaultEventType.PIN_CHANGED)) }
     }
 
     /** Convenience overload for callers that already hold a String. */
@@ -502,28 +653,53 @@ class VaultManager(private val context: Context) {
         }
     }
 
-    private fun completeUnlock(keyFile: VaultKeyFile, masterKey: ByteArray, event: VaultEventType): UnlockResult {
-        var metadataKey: ByteArray? = null
-        return try {
-            metadataKey = VaultMetadataStore.keyFor(masterKey)
-            val metadata = VaultMetadataStore(paths, metadataKey)
-            val stored = metadata.read(keyFile.vaultId)
-                ?: run {
-                    VaultCrypto.zeroize(masterKey)
-                    VaultCrypto.zeroize(metadataKey)
-                    return UnlockResult.Failed("Vault data is missing")
-                }
-            val objects = VaultObjectStore(paths, masterKey)
-            var index = stored
-            if (pendingLockEvent) {
-                index = index.withEvent(VaultEventType.LOCKED)
-                pendingLockEvent = false
-            }
-            val withEvent = metadata.commit(index.withEvent(event))
-            unlocked = Unlocked(keyFile.vaultId, masterKey, metadata, objects, withEvent)
-            session.configure(withEvent.settings.autoLock, withEvent.settings.lockOnLeave)
-            session.unlock(VaultSession.Keys(masterKey, keyFile.vaultId))
-            guard.recordSuccess()
+    private fun completeUnlock(
+        keyFile: VaultKeyFile,
+        masterKey: ByteArray,
+        event: VaultEventType,
+        locksSeen: Long
+    ): UnlockResult {
+        val opened = try {
+            openIndex(keyFile, masterKey, event) ?: return UnlockResult.Failed("Vault data is missing")
+        } catch (e: Exception) {
+            return UnlockResult.Failed(userMessage(e))
+        }
+        return if (enter(opened, locksSeen)) UnlockResult.Success else UnlockResult.LockedMeanwhile
+    }
+
+    /**
+     * Proves [masterKey] against the index on disk and builds what hangs on it.
+     *
+     * Owns the key from here on, and wipes it on failure. Null when there is no index.
+     * The vault is not open yet: that is [publish].
+     */
+    private fun openIndex(keyFile: VaultKeyFile, masterKey: ByteArray, event: VaultEventType): Unlocked? {
+        val metadata = VaultMetadataStore(paths, VaultMetadataStore.keyFor(masterKey))
+        val objects = VaultObjectStore(paths, masterKey)
+        val keys = VaultSession.Keys(masterKey, keyFile.vaultId, onWiped = metadata::destroy)
+        var opened: Unlocked? = null
+        try {
+            var index = metadata.read(keyFile.vaultId) ?: return null
+            if (pendingLockEvent) index = index.withEvent(VaultEventType.LOCKED)
+            index = objects.repairWipedKeys(index)
+            opened = Unlocked(keys, metadata, objects, metadata.commit(index.withEvent(event)))
+            pendingLockEvent = false
+            return opened
+        } finally {
+            if (opened == null) keys.destroy()
+        }
+    }
+
+    /**
+     * The last steps of every way in. False when a lock was requested after [locksSeen]:
+     * then the vault stays locked and the keys are wiped.
+     */
+    private fun enter(opened: Unlocked, locksSeen: Long): Boolean {
+        // The right key was given, so earlier wrong attempts no longer count.
+        guard.recordSuccess()
+        // Before the vault opens, because this has to be right even if it does not: the
+        // drawer hides apps by the mirror for as long as the vault is locked.
+        workingFor(opened) {
             // The old launcher-level Hide Apps list becomes Vault data exactly once.
             // A failure here must not stop an otherwise valid unlock: the legacy
             // preference is still there and the migration retries next time.
@@ -535,21 +711,25 @@ class VaultManager(private val context: Context) {
             // correct again for the next reboot.
             runCatching { mirrorHiddenApps() }
                 .onFailure { LumaLog.e("Hidden-app mirror could not be rebuilt", it) }
-            bumpHiddenApps()
-            // Anything left in staging belongs to an operation that died with the
-            // process; it is never the only copy of anything.
-            paths.clearStaging()
-            runCatching { objects.sweepOrphans(withEvent) }
-            UnlockResult.Success
-        } catch (e: VaultCryptoException) {
-            VaultCrypto.zeroize(masterKey)
-            metadataKey?.let { VaultCrypto.zeroize(it) }
-            UnlockResult.Failed("Vault data could not be verified")
-        } catch (e: Exception) {
-            VaultCrypto.zeroize(masterKey)
-            metadataKey?.let { VaultCrypto.zeroize(it) }
-            UnlockResult.Failed(userMessage(e))
         }
+        // Anything left in staging belongs to an operation that died with the
+        // process; it is never the only copy of anything.
+        paths.clearStaging()
+        runCatching { VaultFiles.shred(paths.oldKeyRing) }
+        runCatching { opened.objects.sweepOrphans(opened.index) }
+        return publish(opened, locksSeen).also { bumpHiddenApps() }
+    }
+
+    private fun publish(opened: Unlocked, locksSeen: Long): Boolean {
+        val settings = opened.index.settings
+        session.configure(settings.autoLock, settings.lockOnLeave)
+        // Set first: whoever hears that the session is open reads the index next.
+        unlocked.set(opened)
+        if (session.unlock(opened.keys, locksSeen)) return true
+        unlocked.compareAndSet(opened, null)
+        opened.keys.destroy()
+        pendingLockEvent = true
+        return false
     }
 
     // ------------------------------------------------------------------
@@ -557,29 +737,31 @@ class VaultManager(private val context: Context) {
     // ------------------------------------------------------------------
 
     /**
-     * Locks the vault: logs the event, drops derived stores, zeroizes the master
-     * key and hides all content.
+     * Locks the vault and hides all content.
+     *
+     * Returns at once, also while something is being saved: see [VaultSession.Keys].
      */
-    @Synchronized
-    fun lock(reason: VaultSession.LockReason = VaultSession.LockReason.USER) {
-        val current = unlocked
-        if (current != null) {
-            // Locking happens on the main thread (screen-off, activity stop), so no
-            // disk write is allowed here: the encrypted index cannot be written once
-            // the key is gone. The event is queued and committed with the next
-            // unlock instead, which costs nothing and cannot block the UI.
-            pendingLockEvent = true
-            // Destroy the derived index key now; the session destroys the master key
-            // it owns a few lines below. Both must go, or key material would survive
-            // the lock in the heap.
-            runCatching { current.metadata.destroy() }
-        }
-        unlocked = null
-        session.lock(reason)
+    fun lock(reason: VaultSession.LockReason = VaultSession.LockReason.USER) = session.lock(reason)
+
+    /** Runs on every lock, whoever asked for it, on the thread that asked. */
+    private fun forgetOpenVault() {
+        val closed = unlocked.get()
+        // An unlock can already have put a new vault here; that one stays.
+        if (closed != null && closed.keys.isDestroyed) unlocked.compareAndSet(closed, null)
+        // Locking happens on the main thread (screen-off, activity stop), so no
+        // disk write is allowed here. The event is queued and committed with the
+        // next unlock instead, which costs nothing and cannot block the UI.
+        pendingLockEvent = true
         bumpHiddenApps()
-        paths.clearStaging()
         VaultMediaCache.clear()
-        VaultTransientFiles.purge(paths)
+        // Staging can hold the recording that is being encrypted right now, or one that
+        // is next in line. Saves go first; what is left after them is nobody's.
+        runCatching { ioExecutor.execute { clearStagingAfterLock() } }
+    }
+
+    @Synchronized
+    private fun clearStagingAfterLock() {
+        if (!session.isUnlocked) paths.clearStaging()
     }
 
     // ------------------------------------------------------------------
@@ -602,36 +784,25 @@ class VaultManager(private val context: Context) {
      */
     @Synchronized
     fun changePin(currentPin: CharArray, newPin: CharArray): PinChangeResult {
-        val current = unlocked ?: return PinChangeResult.Failed("Vault is locked")
         when (val validation = VaultPinPolicy.validate(newPin)) {
             is VaultPinPolicy.Result.Rejected -> return PinChangeResult.InvalidNewPin(validation.reason)
             VaultPinPolicy.Result.Ok -> Unit
         }
-        val keyFile = readKeyFile() ?: return PinChangeResult.Failed("Vault is not set up")
-        val existing = keyFile.pin
-        if (existing != null) {
-            // The unwrapped copy of the master key only proves the current PIN, so it
-            // is destroyed immediately instead of being handed to a session.
-            val verified = try {
-                VaultKeyring.unwrapWithPin(existing, currentPin, keyFile.vaultId)
-            } catch (e: Exception) {
-                null
-            }
-            if (verified == null) return PinChangeResult.WrongCurrentPin
-            VaultCrypto.zeroize(verified)
-        }
         return try {
-            writeKeyFile(
-                keyFile.copy(
-                    pin = VaultKeyring.wrapWithPin(
-                        current.masterKey,
-                        newPin,
-                        current.vaultId,
-                        iterations = calibratedIterations()
-                    )
-                )
-            )
-            commit(current, current.index.withEvent(VaultEventType.PIN_CHANGED))
+            withOpenVault { current ->
+                val keyFile = readKeyFile() ?: return PinChangeResult.Failed("Vault is not set up")
+                keyFile.pin?.let { existing ->
+                    // The unwrapped copy of the master key only proves the current PIN, so
+                    // it is destroyed immediately instead of being handed to a session.
+                    val verified = try {
+                        VaultKeyring.unwrapWithPin(existing, currentPin, keyFile.vaultId, pinKey)
+                    } catch (e: VaultCryptoException) {
+                        return PinChangeResult.WrongCurrentPin
+                    }
+                    VaultCrypto.zeroize(verified)
+                }
+                replacePin(current, newPin)
+            }
             PinChangeResult.Success
         } catch (e: Exception) {
             PinChangeResult.Failed(userMessage(e))
@@ -660,7 +831,7 @@ class VaultManager(private val context: Context) {
 
     fun recoveryStatus(): RecoveryStatus {
         val keyFile = readKeyFile()
-        val settings = synchronized(this) { unlocked?.index?.settings }
+        val settings = index()?.settings
         return RecoveryStatus(
             configured = keyFile?.recovery != null,
             confirmed = (settings?.recoveryConfirmedAtMs ?: 0L) > 0L,
@@ -670,7 +841,24 @@ class VaultManager(private val context: Context) {
     }
 
     /**
-     * Issues a new recovery key and re-wraps the same master key under it.
+     * A new recovery key to show to the user. It opens nothing until
+     * [replaceRecoveryKey].
+     */
+    fun newRecoveryCode(): String {
+        val secret = VaultRecoveryCode.generate()
+        return try {
+            VaultRecoveryCode.format(secret)
+        } finally {
+            VaultCrypto.zeroize(secret)
+        }
+    }
+
+    /**
+     * Makes [code] the recovery key by re-wrapping the same master key under it.
+     *
+     * Call it once the user has confirmed that the new key is written down. It is shown
+     * only once and the vault can lock while it is on the screen, so replacing the old
+     * key any earlier could leave the user with none that works.
      *
      * The old recovery key stops opening *this* vault immediately. Backups made
      * before the rotation keep their own wrapped copy of the master key, so they
@@ -678,22 +866,21 @@ class VaultManager(private val context: Context) {
      * than implying that rotation retroactively protects old backups.
      */
     @Synchronized
-    fun rotateRecoveryKey(): String? {
-        val current = unlocked ?: return null
-        val keyFile = readKeyFile() ?: return null
-        val secret = VaultRecoveryCode.generate()
-        try {
-            writeKeyFile(keyFile.copy(recovery = VaultKeyring.wrapWithRecovery(current.masterKey, secret, current.vaultId)))
-            commit(
-                current,
-                current.index.withSettings(
-                    current.index.settings.copy(recoveryRotatedAtMs = System.currentTimeMillis())
-                ).withEvent(VaultEventType.RECOVERY_ROTATED)
-            )
-            return VaultRecoveryCode.format(secret)
+    fun replaceRecoveryKey(code: String) = withOpenVault { current ->
+        val secret = requireNotNull(VaultRecoveryCode.parse(code)) { "Not a recovery key" }
+        val wrapper = try {
+            VaultKeyring.wrapWithRecovery(current.masterKey, secret, current.vaultId)
         } finally {
             VaultCrypto.zeroize(secret)
         }
+        updateKeyFile { it.copy(recovery = wrapper) }
+        val now = System.currentTimeMillis()
+        commit(
+            current,
+            current.index.withSettings(
+                current.index.settings.copy(recoveryRotatedAtMs = now, recoveryConfirmedAtMs = now)
+            ).withEvent(VaultEventType.RECOVERY_ROTATED)
+        )
     }
 
     // ------------------------------------------------------------------
@@ -703,7 +890,7 @@ class VaultManager(private val context: Context) {
     fun biometricAvailability(): VaultDeviceKeyGuard.Availability = keyGuard.availability()
 
     fun isBiometricEnabled(): Boolean = readKeyFile()?.biometric != null &&
-        synchronized(this) { unlocked?.index?.settings?.biometricEnabled != false }
+        index()?.settings?.biometricEnabled != false
 
     /** True when the wrapper survived but the Keystore key did not. */
     fun biometricNeedsSetup(): Boolean {
@@ -715,9 +902,8 @@ class VaultManager(private val context: Context) {
      * Prepares biometric enrolment: creates a device-bound Keystore key and
      * returns the cipher the prompt must authorise.
      */
-    @Synchronized
     fun prepareBiometricEnrollment(): Cipher? {
-        val current = unlocked ?: return null
+        val current = openVault() ?: return null
         if (keyGuard.availability() != VaultDeviceKeyGuard.Availability.AVAILABLE) return null
         val alias = VaultDeviceKeyGuard.aliasFor(current.vaultId)
         return runCatching { keyGuard.createKeyAndEncryptCipher(alias) }.getOrElse {
@@ -728,37 +914,34 @@ class VaultManager(private val context: Context) {
 
     /** Called with the cipher returned by [prepareBiometricEnrollment] after the prompt succeeded. */
     @Synchronized
-    fun completeBiometricEnrollment(cipher: Cipher): Boolean {
-        val current = unlocked ?: return false
-        val keyFile = readKeyFile() ?: return false
-        val alias = VaultDeviceKeyGuard.aliasFor(current.vaultId)
-        return try {
+    fun completeBiometricEnrollment(cipher: Cipher): Boolean = try {
+        withOpenVault { current ->
             val wrapped = cipher.doFinal(current.masterKey)
             val iv = cipher.iv ?: throw VaultCryptoException("Keystore cipher has no IV")
-            writeKeyFile(
-                keyFile.copy(
+            updateKeyFile {
+                it.copy(
                     biometric = VaultWrappedKey(
                         scheme = VaultKeyring.BIOMETRIC_SCHEME,
                         salt = VaultCrypto.EMPTY,
                         iterations = 0,
                         iv = iv,
                         wrapped = wrapped,
-                        keystoreAlias = alias,
+                        keystoreAlias = VaultDeviceKeyGuard.aliasFor(current.vaultId),
                         createdAtMs = System.currentTimeMillis()
                     )
                 )
-            )
+            }
             commit(
                 current,
                 current.index.withSettings(current.index.settings.copy(biometricEnabled = true))
                     .withEvent(VaultEventType.BIOMETRIC_ENABLED)
             )
-            true
-        } catch (e: Exception) {
-            LumaLog.e("Biometric enrolment failed: ${e.javaClass.simpleName}")
-            keyGuard.deleteKey(alias)
-            false
         }
+        true
+    } catch (e: Exception) {
+        LumaLog.e("Biometric enrolment failed: ${e.javaClass.simpleName}")
+        currentVaultId()?.let { keyGuard.deleteKey(VaultDeviceKeyGuard.aliasFor(it)) }
+        false
     }
 
     /**
@@ -767,7 +950,6 @@ class VaultManager(private val context: Context) {
      * Returns null when there is no wrapper or the Keystore key has been
      * invalidated; the caller then offers the PIN instead and says why.
      */
-    @Synchronized
     fun prepareBiometricUnlock(): Cipher? {
         val keyFile = readKeyFile() ?: return null
         val wrapper = keyFile.biometric ?: return null
@@ -784,7 +966,7 @@ class VaultManager(private val context: Context) {
 
     /** Completes a biometric unlock with the cipher the prompt authorised. */
     @Synchronized
-    fun completeBiometricUnlock(cipher: Cipher): UnlockResult {
+    fun completeBiometricUnlock(cipher: Cipher, locksSeen: Long = session.lockCount): UnlockResult {
         val keyFile = readKeyFile() ?: return UnlockResult.Failed("Vault is not set up")
         val wrapper = keyFile.biometric ?: return UnlockResult.Failed("Biometrics are not set up")
         val masterKey = try {
@@ -795,22 +977,10 @@ class VaultManager(private val context: Context) {
             markBiometricInvalidated()
             return UnlockResult.KeysInvalidated
         }
-        return completeUnlock(keyFile, masterKey, VaultEventType.UNLOCKED_BIOMETRIC)
+        return completeUnlock(keyFile, masterKey, VaultEventType.UNLOCKED_BIOMETRIC, locksSeen)
     }
 
-    @Synchronized
-    fun disableBiometric() {
-        val keyFile = readKeyFile() ?: return
-        keyFile.biometric?.keystoreAlias?.let { keyGuard.deleteKey(it) }
-        runCatching { writeKeyFile(keyFile.copy(biometric = null)) }
-        synchronized(this) { unlocked }?.let { current ->
-            commit(
-                current,
-                current.index.withSettings(current.index.settings.copy(biometricEnabled = false))
-                    .withEvent(VaultEventType.BIOMETRIC_DISABLED)
-            )
-        }
-    }
+    fun disableBiometric() = dropBiometric(VaultEventType.BIOMETRIC_DISABLED)
 
     /**
      * Replaces the dead wrapper with nothing and records why.
@@ -819,19 +989,26 @@ class VaultManager(private val context: Context) {
      * the Keystore key that encrypts the master key requires an authenticated user
      * - so re-enrolment is always "unlock with PIN, then turn biometrics on".
      */
-    @Synchronized
-    private fun markBiometricInvalidated() {
-        val keyFile = readKeyFile() ?: return
-        val alias = keyFile.biometric?.keystoreAlias
-        runCatching { if (alias != null) keyGuard.deleteKey(alias) }
-        runCatching { writeKeyFile(keyFile.copy(biometric = null)) }
-        synchronized(this) { unlocked }?.let { current ->
-            runCatching {
-                commit(
-                    current,
-                    current.index.withSettings(current.index.settings.copy(biometricEnabled = false))
-                        .withEvent(VaultEventType.BIOMETRIC_INVALIDATED)
-                )
+    private fun markBiometricInvalidated() = dropBiometric(VaultEventType.BIOMETRIC_INVALIDATED)
+
+    /** Called on the main thread, so only the key ring is written here; the index follows. */
+    private fun dropBiometric(event: VaultEventType) {
+        runCatching {
+            val alias = readKeyFile()?.biometric?.keystoreAlias
+            updateKeyFile { it.copy(biometric = null) }
+            if (alias != null) keyGuard.deleteKey(alias)
+        }
+        // While locked there is no index to change; an absent wrapper says enough.
+        if (openVault() == null) return
+        runCatching {
+            accept {
+                withOpenVault { current ->
+                    commit(
+                        current,
+                        current.index.withSettings(current.index.settings.copy(biometricEnabled = false))
+                            .withEvent(event)
+                    )
+                }
             }
         }
     }
@@ -843,15 +1020,19 @@ class VaultManager(private val context: Context) {
     @Synchronized
     fun updateLockSettings(autoLock: VaultAutoLock, lockOnLeave: Boolean) {
         session.configure(autoLock, lockOnLeave)
-        val current = unlocked ?: return
-        commit(current, current.index.withSettings(current.index.settings.copy(autoLock = autoLock, lockOnLeave = lockOnLeave)))
+        withOpenVault { current ->
+            commit(
+                current,
+                current.index.withSettings(current.index.settings.copy(autoLock = autoLock, lockOnLeave = lockOnLeave))
+            )
+        }
     }
 
     // ------------------------------------------------------------------
     // Items
     // ------------------------------------------------------------------
 
-    fun index(): VaultIndex? = synchronized(this) { unlocked?.index }
+    fun index(): VaultIndex? = openVault()?.index
 
     fun items(kinds: Set<VaultItemKind> = VaultItemKind.entries.toSet()): List<VaultItem> =
         index()?.items?.filter { it.kind in kinds }?.sortedByDescending { it.capturedAtMs } ?: emptyList()
@@ -873,29 +1054,8 @@ class VaultManager(private val context: Context) {
         folderId: String? = null,
         origin: String = "import",
         capturedAtMs: Long = System.currentTimeMillis()
-    ): VaultItem {
-        val current = unlocked ?: throw IllegalStateException("Vault is locked")
+    ): VaultItem = withOpenVault { current ->
         val stored = current.objects.store(source)
-        var width = 0
-        var height = 0
-        var pages = 0
-        if (kind == VaultItemKind.IMAGE) {
-            val probe = VaultItem(
-                id = stored.id,
-                kind = kind,
-                name = name,
-                mimeType = mimeType,
-                sizeBytes = stored.sizeBytes,
-                addedAtMs = System.currentTimeMillis(),
-                capturedAtMs = capturedAtMs,
-                folderId = folderId,
-                dekIv = stored.dekIv,
-                wrappedDek = stored.wrappedDek
-            )
-            val bounds = VaultMediaCache.boundsOf(current.objects, probe)
-            width = bounds.first
-            height = bounds.second
-        }
         val item = VaultItem(
             id = stored.id,
             kind = kind,
@@ -907,22 +1067,21 @@ class VaultManager(private val context: Context) {
             folderId = folderId,
             dekIv = stored.dekIv,
             wrappedDek = stored.wrappedDek,
-            width = width,
-            height = height,
-            pageCount = pages,
             origin = origin
         )
-        commit(current, current.index.withItem(item).markBackupPending())
-        return item
+        val bounds = if (kind == VaultItemKind.IMAGE) VaultMediaCache.boundsOf(current.objects, item) else 0 to 0
+        val measured = item.copy(width = bounds.first, height = bounds.second)
+        commit(current, current.index.withItem(measured).markBackupPending())
+        measured
     }
 
     /** Imports a document chosen through the Storage Access Framework. */
     @Synchronized
-    fun importUri(uri: Uri, name: String, mimeType: String, kind: VaultItemKind? = null): VaultItem {
+    fun importUri(uri: Uri, name: String, mimeType: String, kind: VaultItemKind? = null): VaultItem = withOpenVault { _ ->
         val resolvedKind = kind ?: kindForMime(mimeType, name)
         val stream = context.contentResolver.openInputStream(uri)
             ?: throw IllegalStateException("The selected file could not be opened")
-        return stream.use { addStream(it, resolvedKind, name, mimeType, origin = "import") }
+        stream.use { addStream(it, resolvedKind, name, mimeType, origin = "import") }
     }
 
     /** Creates a note: the body is stored as an encrypted object like any other file. */
@@ -938,14 +1097,13 @@ class VaultManager(private val context: Context) {
     }
 
     /** Reads a note's body, decrypting it only into memory. */
-    fun readNote(item: VaultItem): String {
-        val current = unlocked ?: throw IllegalStateException("Vault is locked")
+    fun readNote(item: VaultItem): String = withOpenVault { current ->
         if (item.sizeBytes > MAX_TEXT_BYTES) throw IllegalStateException("Note is too large to open")
         val bytes = java.io.ByteArrayOutputStream().use { out ->
             current.objects.copyTo(item, out)
             out.toByteArray()
         }
-        return try {
+        try {
             String(bytes, Charsets.UTF_8)
         } finally {
             VaultCrypto.zeroize(bytes)
@@ -960,8 +1118,7 @@ class VaultManager(private val context: Context) {
      * the version the user started from.
      */
     @Synchronized
-    fun updateNote(item: VaultItem, title: String, body: String): VaultItem {
-        val current = unlocked ?: throw IllegalStateException("Vault is locked")
+    fun updateNote(item: VaultItem, title: String, body: String): VaultItem = withOpenVault { current ->
         val bytes = body.toByteArray(Charsets.UTF_8)
         val stored = try {
             current.objects.store(bytes.inputStream())
@@ -983,24 +1140,22 @@ class VaultManager(private val context: Context) {
         VaultMediaCache.evict(item.id)
         VaultMediaCache.evict(updated.id)
         current.objects.delete(item.id)
-        return updated
+        updated
     }
 
     @Synchronized
-    fun rename(item: VaultItem, newName: String): VaultItem {
-        val current = unlocked ?: throw IllegalStateException("Vault is locked")
+    fun rename(item: VaultItem, newName: String): VaultItem = withOpenVault { current ->
         val cleaned = newName.trim().ifBlank { item.name }
         val updated = item.copy(name = cleaned)
         commit(current, current.index.withItem(updated).markBackupPending())
-        return updated
+        updated
     }
 
     @Synchronized
-    fun setFavorite(item: VaultItem, favorite: Boolean): VaultItem {
-        val current = unlocked ?: throw IllegalStateException("Vault is locked")
+    fun setFavorite(item: VaultItem, favorite: Boolean): VaultItem = withOpenVault { current ->
         val updated = item.copy(favorite = favorite)
         commit(current, current.index.withItem(updated))
-        return updated
+        updated
     }
 
     // ------------------------------------------------------------------
@@ -1015,15 +1170,14 @@ class VaultManager(private val context: Context) {
      * locked device shows every app, and why hiding state cannot be read without
      * authenticating. The list itself is encrypted at rest inside `meta.bin`.
      */
-    @Synchronized
     fun hiddenApps(): List<VaultHiddenApp> =
-        synchronized(this) { unlocked?.index }?.settings?.hiddenApps.orEmpty().map {
+        index()?.settings?.hiddenApps.orEmpty().map {
             VaultHiddenApp(it.packageName, it.className, it.userSerial, it.label, it.hiddenAtMs)
         }
 
     /** The hidden component keys in `serial:pkg/cls` form, or empty when locked. */
     fun hiddenComponentKeys(): Set<String> =
-        synchronized(this) { unlocked?.index }?.hiddenComponentKeys() ?: emptySet()
+        index()?.hiddenComponentKeys() ?: emptySet()
 
     /**
      * Hides [app] from the launcher drawer.
@@ -1035,8 +1189,7 @@ class VaultManager(private val context: Context) {
      * says so in plain words, because "hidden" is not "isolated".
      */
     @Synchronized
-    fun hideApp(app: VaultHiddenApp): Boolean {
-        val current = unlocked ?: throw IllegalStateException("Vault is locked")
+    fun hideApp(app: VaultHiddenApp): Boolean = withOpenVault { current ->
         if (app.packageName.isBlank() || app.className.isBlank()) return false
         if (current.index.settings.hiddenApps.any { it.componentKey == app.componentKey }) return true
         commit(
@@ -1046,7 +1199,7 @@ class VaultManager(private val context: Context) {
             ).withEvent(VaultEventType.HIDDEN_APP_ADDED)
         )
         publishHiddenApps()
-        return true
+        true
     }
 
     /**
@@ -1056,12 +1209,11 @@ class VaultManager(private val context: Context) {
      * there is nothing to undo beyond forgetting that it was hidden.
      */
     @Synchronized
-    fun unhideApp(componentKey: String): Boolean {
-        val current = unlocked ?: throw IllegalStateException("Vault is locked")
+    fun unhideApp(componentKey: String): Boolean = withOpenVault { current ->
         if (current.index.settings.hiddenApps.none { it.componentKey == componentKey }) return false
         commit(current, current.index.withoutHiddenApp(componentKey).withEvent(VaultEventType.HIDDEN_APP_REMOVED))
         publishHiddenApps()
-        return true
+        true
     }
 
     /**
@@ -1079,8 +1231,7 @@ class VaultManager(private val context: Context) {
      * Returns the number of entries imported, for the security log and tests.
      */
     @Synchronized
-    fun importLegacyHiddenApps(legacy: List<VaultHiddenApp>): Int {
-        val current = unlocked ?: return 0
+    fun importLegacyHiddenApps(legacy: List<VaultHiddenApp>): Int = withOpenVault { current ->
         if (legacy.isEmpty()) return 0
         val existing = current.index.settings.hiddenApps.mapTo(HashSet()) { it.componentKey }
         val additions = legacy
@@ -1093,7 +1244,7 @@ class VaultManager(private val context: Context) {
         additions.forEach { index = index.withHiddenApp(it) }
         commit(current, index.withEvent(VaultEventType.HIDDEN_APP_ADDED))
         publishHiddenApps()
-        return additions.size
+        additions.size
     }
 
     /**
@@ -1169,8 +1320,7 @@ class VaultManager(private val context: Context) {
      * to disk - so evicting the entry drops the last decoded copy of the pixels.
      */
     @Synchronized
-    fun delete(item: VaultItem) {
-        val current = unlocked ?: throw IllegalStateException("Vault is locked")
+    fun delete(item: VaultItem) = withOpenVault { current ->
         val committed = current.metadata.commitAndScrubPrevious(
             current.index.withoutItem(item.id).markBackupPending()
         )
@@ -1180,39 +1330,35 @@ class VaultManager(private val context: Context) {
     }
 
     /** Opens an item for reading (image decoding, playback, viewer). */
-    fun open(item: VaultItem): VaultObjectReader {
-        val current = unlocked ?: throw IllegalStateException("Vault is locked")
-        return current.objects.open(item)
-    }
+    fun open(item: VaultItem): VaultObjectReader = withOpenVault { current -> current.objects.open(item) }
 
     /**
      * Decodes a thumbnail in memory (never to disk) for grids and recents.
      */
-    fun thumbnail(item: VaultItem, maxPixels: Int = 384): android.graphics.Bitmap? {
-        val current = unlocked ?: return null
-        return VaultMediaCache.bitmap(current.objects, item, maxPixels)
-    }
+    fun thumbnail(item: VaultItem, maxPixels: Int = 384): android.graphics.Bitmap? = decode(item, maxPixels)
 
     /** Decodes a full-size view of an image, bounded by [maxPixels] on the long edge. */
-    fun bitmap(item: VaultItem, maxPixels: Int = 2048): android.graphics.Bitmap? {
-        val current = unlocked ?: return null
-        return VaultMediaCache.bitmap(current.objects, item, maxPixels)
+    fun bitmap(item: VaultItem, maxPixels: Int = 2048): android.graphics.Bitmap? = decode(item, maxPixels)
+
+    private fun decode(item: VaultItem, maxPixels: Int): android.graphics.Bitmap? {
+        val current = openVault() ?: return null
+        val bitmap = VaultMediaCache.bitmap(current.objects, item, maxPixels)
+        if (!current.keys.isDestroyed) return bitmap
+        // Locked while decoding: the cache was emptied before this picture went into it.
+        VaultMediaCache.clear()
+        return null
     }
 
     /**
      * Random-access decrypting source for `MediaPlayer`, so audio and video play
      * from ciphertext without a plaintext copy anywhere.
      */
-    fun mediaSource(item: VaultItem): VaultMediaDataSource? {
-        val current = unlocked ?: return null
-        return runCatching { VaultMediaDataSource(current.objects.open(item)) }.getOrNull()
-    }
+    fun mediaSource(item: VaultItem): VaultMediaDataSource? =
+        runCatching { VaultMediaDataSource(open(item)) }.getOrNull()
 
     /** Streams an item's plaintext to a caller-supplied stream (export/view). */
-    fun copyTo(item: VaultItem, sink: OutputStream): Long {
-        val current = unlocked ?: throw IllegalStateException("Vault is locked")
-        return current.objects.copyTo(item, sink)
-    }
+    fun copyTo(item: VaultItem, sink: OutputStream): Long =
+        withOpenVault { current -> current.objects.copyTo(item, sink) }
 
     /**
      * Exports one item to a user-chosen destination.
@@ -1222,13 +1368,12 @@ class VaultManager(private val context: Context) {
      * says so before it opens the destination picker.
      */
     @Synchronized
-    fun exportTo(item: VaultItem, destination: Uri): Long {
-        val current = unlocked ?: throw IllegalStateException("Vault is locked")
+    fun exportTo(item: VaultItem, destination: Uri): Long = withOpenVault { current ->
         val stream: OutputStream = context.contentResolver.openOutputStream(destination, "wt")
             ?: throw IllegalStateException("The export destination could not be opened")
         val written = stream.use { current.objects.copyTo(item, it) }
         commit(current, current.index.withEvent(VaultEventType.EXPORTED))
-        return written
+        written
     }
 
     // ------------------------------------------------------------------
@@ -1245,8 +1390,7 @@ class VaultManager(private val context: Context) {
      * centre can never claim protection that does not exist.
      */
     @Synchronized
-    fun backupTo(destination: Uri, label: String?): BackupResult {
-        val current = unlocked ?: throw IllegalStateException("Vault is locked")
+    fun backupTo(destination: Uri, label: String?): BackupResult = withOpenVault { current ->
         val keyFile = readKeyFile() ?: throw IllegalStateException("Vault is not set up")
         val recovery = keyFile.recovery ?: throw IllegalStateException("No recovery key is configured")
         if (!paths.metadata.isFile) throw IllegalStateException("Vault index is missing")
@@ -1286,10 +1430,10 @@ class VaultManager(private val context: Context) {
             copied
         } catch (e: Exception) {
             recordBackupFailure(current, userMessage(e), label, destination, started)
-            VaultFiles.shred(staged)
+            VaultFiles.shredCiphertext(staged)
             throw e
         }
-        VaultFiles.shred(staged)
+        VaultFiles.shredCiphertext(staged)
         val verified = verifyContainer(destination)
         if (!verified) {
             recordBackupFailure(current, "The written backup did not verify", label, destination, started)
@@ -1309,7 +1453,7 @@ class VaultManager(private val context: Context) {
         )
         commit(current, current.index.withSettings(settings).withEvent(VaultEventType.BACKUP_OK))
         persistDestination(destination)
-        return BackupResult(written, true, label)
+        BackupResult(written, true, label)
     }
 
     private fun recordBackupFailure(
@@ -1333,8 +1477,7 @@ class VaultManager(private val context: Context) {
 
     /** Remembers a destination so the next backup can offer it again. */
     @Synchronized
-    fun rememberDestination(destination: Uri, label: String?) {
-        val current = unlocked ?: return
+    fun rememberDestination(destination: Uri, label: String?) = withOpenVault { current ->
         val settings = current.index.settings.copy(
             backup = current.index.settings.backup.copy(
                 destinationUri = destination.toString(),
@@ -1375,24 +1518,40 @@ class VaultManager(private val context: Context) {
      * after the container's integrity digest and the recovered master key have
      * both checked out. The previous vault directory is kept until the new PIN
      * has been written, so a failure at any point leaves the old vault intact.
+     *
+     * The vault locks first and is open again at the end - unless the screen went off
+     * in the meantime. That does not stop a restore, which can easily outlast the
+     * screen, but the restored vault then waits for its new PIN.
      */
+    fun restoreFrom(source: Uri, recoveryCode: String, newPin: String): RestoreResult =
+        restore(context.contentResolver.getType(source) ?: "backup", recoveryCode, newPin) {
+            context.contentResolver.openInputStream(source)
+        }
+
+    /** [restoreFrom] for any stream. [source] returns null when it cannot be opened. */
     @Synchronized
-    fun restoreFrom(source: Uri, recoveryCode: String, newPin: String): RestoreResult {
+    internal fun restore(
+        label: String,
+        recoveryCode: String,
+        newPin: String,
+        source: () -> InputStream?
+    ): RestoreResult {
         when (val validation = VaultPinPolicy.validate(newPin)) {
             is VaultPinPolicy.Result.Rejected -> return RestoreResult.Failed("pin:" + validation.reason.name)
             VaultPinPolicy.Result.Ok -> Unit
         }
         val secret = VaultRecoveryCode.parse(recoveryCode) ?: return RestoreResult.WrongRecoveryKey
-        val docId = context.contentResolver.getType(source) ?: "backup"
         val stagingRoot = File(paths.root.parentFile, VAULT_DIR + ".restore")
         val previousRoot = File(paths.root.parentFile, VAULT_DIR + ".previous")
         VaultFiles.deleteRecursively(stagingRoot)
         VaultFiles.deleteRecursively(previousRoot)
         val stagingPaths = VaultPaths(stagingRoot)
         lock(VaultSession.LockReason.RESTORE)
+        val locksSeen = session.lockCount
+        // The folder is about to be deleted without being overwritten.
+        paths.clearStaging()
         return try {
-            val stream = context.contentResolver.openInputStream(source)
-                ?: return RestoreResult.Failed("The backup could not be opened")
+            val stream = source() ?: return RestoreResult.Failed("The backup could not be opened")
             val restored = try {
                 stream.use { VaultBackup.restore(it, stagingPaths, secret) }
             } finally {
@@ -1413,49 +1572,61 @@ class VaultManager(private val context: Context) {
             // a restored vault that never got a PIN would otherwise be openable
             // only with the recovery key while the user's original data sits in a
             // directory they cannot reach.
-            fun rollback(): RestoreResult {
-                runCatching { lock(VaultSession.LockReason.RESTORE) }
-                if (previousRoot.isDirectory) {
-                    VaultFiles.deleteRecursively(paths.root)
-                    previousRoot.renameTo(paths.root)
-                } else {
-                    VaultFiles.deleteRecursively(paths.root)
-                }
+            val opened = openRestored(recoveryCode, newPin, label)
+            if (opened == null) {
+                VaultFiles.deleteRecursively(paths.root)
+                if (previousRoot.isDirectory) previousRoot.renameTo(paths.root)
                 return RestoreResult.Failed("The restore could not be completed; the previous Vault was kept")
             }
-
-            // Re-open through the normal unlock path so the master key is proven
-            // against the restored index, then establish this device's PIN.
-            when (unlockWithRecovery(recoveryCode)) {
-                UnlockResult.Success -> Unit
-                else -> return rollback()
-            }
-            if (setPinAfterRecovery(newPin) != VaultPinPolicy.Result.Ok) return rollback()
-            try {
-                val current = synchronized(this) { unlocked } ?: return rollback()
-                commit(
-                    current,
-                    current.index.withSettings(
-                        current.index.settings.copy(
-                            backup = current.index.settings.backup.copy(
-                                lastFailure = null,
-                                pendingSinceMs = System.currentTimeMillis(),
-                                destinationLabel = current.index.settings.backup.destinationLabel ?: docId
-                            )
-                        )
-                    ).withEvent(VaultEventType.RESTORED)
-                )
-            } catch (e: Exception) {
-                return rollback()
-            }
             VaultFiles.deleteRecursively(previousRoot)
+            enter(opened, locksSeen)
             RestoreResult.Success(restored.itemCount)
+        } catch (e: VaultWrongRecoveryKeyException) {
+            VaultFiles.deleteRecursively(stagingRoot)
+            RestoreResult.WrongRecoveryKey
         } catch (e: VaultCryptoException) {
             VaultFiles.deleteRecursively(stagingRoot)
             RestoreResult.Corrupt
         } catch (e: Exception) {
             VaultFiles.deleteRecursively(stagingRoot)
             RestoreResult.Failed(userMessage(e))
+        }
+    }
+
+    /**
+     * Opens the vault that a restore has just put in place and gives it this phone's PIN.
+     *
+     * Goes through the same steps as an unlock, so the master key is proven against the
+     * restored index. Null when any step fails; the caller then puts the old vault back.
+     */
+    private fun openRestored(recoveryCode: String, newPin: String, label: String): Unlocked? {
+        var opened: Unlocked? = null
+        val pin = newPin.toCharArray()
+        return try {
+            val keyFile = readKeyFile() ?: return null
+            val masterKey = unwrapWithRecovery(keyFile, recoveryCode) ?: return null
+            opened = openIndex(keyFile, masterKey, VaultEventType.UNLOCKED_RECOVERY) ?: return null
+            replacePin(opened, pin)
+            val settings = opened.index.settings
+            commit(
+                opened,
+                opened.index.withSettings(
+                    settings.copy(
+                        backup = settings.backup.copy(
+                            lastFailure = null,
+                            pendingSinceMs = System.currentTimeMillis(),
+                            destinationLabel = settings.backup.destinationLabel ?: label
+                        )
+                    )
+                ).withEvent(VaultEventType.RESTORED)
+            )
+            opened
+        } catch (e: Exception) {
+            LumaLog.e("The restored vault could not be opened: ${e.javaClass.simpleName}")
+            opened?.keys?.destroy()
+            null
+        } finally {
+            pin.fill('\u0000')
         }
     }
 
@@ -1513,9 +1684,21 @@ class VaultManager(private val context: Context) {
         }
     }
 
-    private fun writeKeyFile(keyFile: VaultKeyFile) {
-        VaultFiles.writeBytesAtomically(paths.keyRing, VaultKeyring.toJson(keyFile).toByteArray(Charsets.UTF_8))
+    /**
+     * Keeps no copy of the previous key ring: one would still open with the PIN or the
+     * recovery key that is being replaced.
+     */
+    private fun writeKeyFile(keyFile: VaultKeyFile) = synchronized(keyFileLock) {
+        VaultFiles.writeReplacingNoBackup(paths.keyRing, VaultKeyring.toJson(keyFile).toByteArray(Charsets.UTF_8))
     }
+
+    /** Changes the key ring as it is on disk now, so two changes cannot undo each other. */
+    private fun updateKeyFile(change: (VaultKeyFile) -> VaultKeyFile) = synchronized(keyFileLock) {
+        writeKeyFile(change(readKeyFile() ?: throw IllegalStateException("Vault is not set up")))
+    }
+
+    /** Only ever held for one small file, unlike this object's own lock. */
+    private val keyFileLock = Any()
 
     private var iterationsCache: Int? = null
 
@@ -1526,6 +1709,7 @@ class VaultManager(private val context: Context) {
     private fun userMessage(e: Exception): String = when (e) {
         is java.io.IOException -> "Storage is unavailable"
         is VaultCryptoException -> "Vault data could not be verified"
+        is VaultLockedException -> "Vault is locked"
         else -> "Something went wrong"
     }
 

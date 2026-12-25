@@ -268,7 +268,14 @@ object VaultCrypto {
 }
 
 /** Raised when authenticated decryption fails or key material is malformed. */
-class VaultCryptoException(message: String, cause: Throwable? = null) : Exception(message, cause)
+open class VaultCryptoException(message: String, cause: Throwable? = null) : Exception(message, cause)
+
+/** A backup that may be perfectly fine, but not with this recovery key. */
+class VaultWrongRecoveryKeyException(cause: Throwable) :
+    VaultCryptoException("This recovery key does not open this backup", cause)
+
+/** The Keystore key that ties the PIN to this phone is gone or does not answer. */
+class VaultDeviceKeyException : Exception("The phone's own key is unavailable")
 
 /**
  * Hex/base64 helpers.
