@@ -462,6 +462,39 @@ Studio:
 
 ---
 
+### D13. Vault (device required)
+
+None of the Vault screens has run on a phone yet. Use test content, not real files, until
+this section is done. Start with auto-lock at 30 seconds.
+
+Opening and closing:
+- [ ] Set up a new vault, write the recovery key down, open it with the PIN, then with the
+      recovery key ("Forgot your PIN?").
+- [ ] Biometric unlock works, and stops working after a new fingerprint is added; the PIN
+      still opens the vault.
+- [ ] An existing vault from the previous version still opens with its PIN, twice in a row.
+- [ ] Turn the screen off right after tapping "Unlock": the vault stays locked and says why.
+
+Nothing is lost when it locks:
+- [ ] Type a new note, then leave it in each of these ways: gesture Back, button Back, the
+      arrow on the screen, Home, screen off, auto-lock. The text is in the vault each time.
+- [ ] Repeat Back on Android 16 and on a version before 13.
+- [ ] Type for longer than the auto-lock time without touching anything but the keyboard:
+      the vault stays open.
+- [ ] Turn the phone while a note is open: the text stays on the screen.
+- [ ] Record for a minute and let the vault lock during it: the recording is there and plays.
+- [ ] Scan three pages and turn the screen off before saving: the PDF is in Files.
+- [ ] Import a large video and turn the screen off halfway: it is there afterwards and plays.
+      The screen turns off without a delay.
+
+Changing things:
+- [ ] Change PIN: the new PIN opens the vault and the old one does not.
+- [ ] New recovery key: until "I have saved it" the old key works, afterwards only the new one.
+- [ ] Lock-on-leave on: importing, exporting and backing up still work, and going Home locks.
+- [ ] Back up, delete an item, restore: the item is back and the new PIN opens the vault.
+
+---
+
 ## E. Acceptance gate
 
 A release candidate is acceptable only when:

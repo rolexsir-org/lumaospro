@@ -102,6 +102,7 @@ class VaultCaptureActivity : VaultScreenActivity() {
         if (mode == MODE_SCAN) {
             footer.addView(VaultUi.secondaryButton(this, "Finish · save encrypted PDF") { finishScan() })
         }
+        (lastNonConfigurationInstance as? Pages)?.let { addPages(it.captured) }
 
         startBackgroundThread()
         if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
@@ -123,7 +124,7 @@ class VaultCaptureActivity : VaultScreenActivity() {
         row.addView(VaultUi.text(this, "‹", VaultDesign.typeTitleSp + 8f, VaultDesign.colorTextPrimary).apply {
             isClickable = true
             setPadding(0, 0, VaultDesign.dp(this@VaultCaptureActivity, VaultDesign.spaceMD), 0)
-            setOnClickListener { finish() }
+            setOnClickListener { if (pages.isEmpty()) finish() else confirmLeave() }
         })
         row.addView(
             VaultUi.text(
@@ -285,12 +286,7 @@ class VaultCaptureActivity : VaultScreenActivity() {
         }
         if (bytes.isEmpty()) return
         when (mode) {
-            MODE_SCAN -> {
-                pages.add(bytes)
-                runOnUiThreadIfAlive {
-                    setStatus("Page ${pages.size} captured · add more or finish")
-                }
-            }
+            MODE_SCAN -> runOnUiThreadIfAlive { addPages(listOf(bytes)) }
             else -> savePhoto(bytes)
         }
     }
@@ -306,9 +302,13 @@ class VaultCaptureActivity : VaultScreenActivity() {
         runOnUiThreadIfAlive {
             setStatus("Saving encrypted…")
         }
-        io({
-            ByteArrayInputStream(bytes).use { stream ->
-                manager.addStream(stream, VaultItemKind.IMAGE, name, "image/jpeg", origin = "camera")
+        save("Your last photo could not be encrypted into the Vault.", {
+            try {
+                ByteArrayInputStream(bytes).use { stream ->
+                    manager.addStream(stream, VaultItemKind.IMAGE, name, "image/jpeg", origin = "camera")
+                }
+            } finally {
+                bytes.fill(0)
             }
         }) { result ->
             if (result.isSuccess) {
@@ -324,6 +324,20 @@ class VaultCaptureActivity : VaultScreenActivity() {
     // ------------------------------------------------------------------
     // Scanner: review and PDF assembly
     // ------------------------------------------------------------------
+
+    private fun addPages(captured: List<ByteArray>) {
+        pages.addAll(captured)
+        interceptBack { confirmLeave() }
+        setStatus("Page ${pages.size} captured · add more or finish")
+    }
+
+    /** Scanned pages on their way to the next instance of this screen. In memory only. */
+    private class Pages(val captured: List<ByteArray>)
+
+    override fun onRetainNonConfigurationInstance(): Any? {
+        if (pages.isEmpty()) return null
+        return Pages(ArrayList(pages)).also { pages.clear() }
+    }
 
     private fun finishScan() {
         if (pages.isEmpty()) {
@@ -359,7 +373,8 @@ class VaultCaptureActivity : VaultScreenActivity() {
             column.addView(
                 VaultUi.text(this, "Page ${index + 1}", VaultDesign.typeMicroSp, VaultDesign.colorTextTertiary).apply {
                     setOnClickListener {
-                        pages.removeAt(index)
+                        pages.removeAt(index).fill(0)
+                        if (pages.isEmpty()) interceptBack(null)
                         showReview()
                     }
                     text = "Page ${index + 1} · tap to remove"
@@ -386,77 +401,90 @@ class VaultCaptureActivity : VaultScreenActivity() {
         setStatus("Page ${pages.size} captured · add more or finish")
     }
 
-    /**
-     * Builds a multi-page PDF in memory with `PdfDocument` and stores it as one
-     * encrypted object. The PDF bytes never touch the filesystem.
-     */
+    /** Pages exist only here until they are saved, so leaving with some of them asks first. */
+    private fun confirmLeave() {
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Save this scan?")
+            .setMessage("${pages.size} page(s) are not in the Vault yet.")
+            .setPositiveButton("Save encrypted PDF") { _, _ -> savePdf() }
+            .setNegativeButton("Discard") { _, _ -> finish() }
+            .setNeutralButton("Cancel", null)
+            .show()
+    }
+
+    override fun onVaultLocking() {
+        if (pages.isNotEmpty()) savePdf()
+    }
+
     private fun savePdf() {
-        if (!::footer.isInitialized) return
+        if (pages.isEmpty()) {
+            finishScan()
+            return
+        }
+        interceptBack(null)
         footer.removeAllViews()
         footer.addView(VaultUi.busyRow(this, "Assembling encrypted PDF…"))
-        val pagesSnapshot = ArrayList(pages)
-        io({
-            val document = PdfDocument()
+        // The save owns the pages from here on: closing this screen wipes what is left in
+        // the list, and that can happen before the PDF is complete.
+        val scanned = ArrayList(pages)
+        pages.clear()
+        val name = "Scan ${SimpleDateFormat("yyyy-MM-dd HH.mm.ss", Locale.getDefault()).format(Date())}.pdf"
+        save("Your last scan could not be encrypted into the Vault.", {
+            val pdf = assemblePdf(scanned)
             try {
-                pagesSnapshot.forEachIndexed { index, bytes ->
-                    val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                        ?: return@forEachIndexed
-                    val pageInfo = PdfDocument.PageInfo.Builder(595, 842, index + 1).create()
-                    val page = document.startPage(pageInfo)
-                    val canvas = page.canvas
-                    canvas.drawColor(Color.WHITE)
-                    val scale = minOf(595f / bitmap.width, 842f / bitmap.height)
-                    val width = bitmap.width * scale
-                    val height = bitmap.height * scale
-                    val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
-                    canvas.drawBitmap(
-                        bitmap,
-                        null,
-                        android.graphics.RectF(
-                            (595 - width) / 2f,
-                            (842 - height) / 2f,
-                            (595 + width) / 2f,
-                            (842 + height) / 2f
-                        ),
-                        paint
-                    )
-                    document.finishPage(page)
-                    bitmap.recycle()
+                ByteArrayInputStream(pdf).use { stream ->
+                    manager.addStream(stream, VaultItemKind.SCAN, name, "application/pdf", origin = "scanner")
                 }
-                val out = ByteArrayOutputStream()
-                document.writeTo(out)
-                out.toByteArray()
             } finally {
-                document.close()
+                pdf.fill(0)
             }
+            scanned.forEach { it.fill(0) }
         }) { result ->
-            val pdf = result.getOrNull()
-            if (!::footer.isInitialized) return@io
-            if (pdf == null) {
-                footer.addView(VaultUi.message(this, "The PDF could not be assembled. The pages are still in memory only."))
+            if (result.isSuccess) {
+                android.widget.Toast.makeText(this, "Scan encrypted into the Vault", android.widget.Toast.LENGTH_LONG).show()
+                finish()
+            } else {
+                addPages(scanned)
                 resetFooter()
-                return@io
+                footer.addView(VaultUi.message(this, "The scan could not be encrypted. The pages are still here, in memory only."))
             }
-            val name = "Scan ${SimpleDateFormat("yyyy-MM-dd HH.mm.ss", Locale.getDefault()).format(Date())}.pdf"
-            io({
-                try {
-                    ByteArrayInputStream(pdf).use { stream ->
-                        manager.addStream(stream, VaultItemKind.SCAN, name, "application/pdf", origin = "scanner")
-                    }
-                } finally {
-                    pdf.fill(0)
-                }
-            }) { saveResult ->
-                if (!::footer.isInitialized) return@io
-                if (saveResult.isSuccess) {
-                    pages.clear()
-                    android.widget.Toast.makeText(this, "Scan encrypted into the Vault", android.widget.Toast.LENGTH_LONG).show()
-                    finish()
-                } else {
-                    footer.addView(VaultUi.message(this, "The scan could not be encrypted. Nothing was added."))
-                    resetFooter()
-                }
+        }
+    }
+
+    /** Builds a multi-page PDF in memory. Its bytes never touch the filesystem in the clear. */
+    private fun assemblePdf(scanned: List<ByteArray>): ByteArray {
+        val document = PdfDocument()
+        try {
+            scanned.forEachIndexed { index, bytes ->
+                val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                    ?: return@forEachIndexed
+                val pageInfo = PdfDocument.PageInfo.Builder(595, 842, index + 1).create()
+                val page = document.startPage(pageInfo)
+                val canvas = page.canvas
+                canvas.drawColor(Color.WHITE)
+                val scale = minOf(595f / bitmap.width, 842f / bitmap.height)
+                val width = bitmap.width * scale
+                val height = bitmap.height * scale
+                val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
+                canvas.drawBitmap(
+                    bitmap,
+                    null,
+                    android.graphics.RectF(
+                        (595 - width) / 2f,
+                        (842 - height) / 2f,
+                        (595 + width) / 2f,
+                        (842 + height) / 2f
+                    ),
+                    paint
+                )
+                document.finishPage(page)
+                bitmap.recycle()
             }
+            val out = ByteArrayOutputStream()
+            document.writeTo(out)
+            return out.toByteArray()
+        } finally {
+            document.close()
         }
     }
 

@@ -228,13 +228,13 @@ borrows a retained palette; an *upgrade* still maps a stored pre-3.2
 v3.2 trio remains authored dark and the specification's light *surface* variant is
 not implemented yet.
 
-**Status:** the v3.2 adoption has not been compiled, linted or rendered in this
-workspace (no JDK/Android SDK/device). What was checked mechanically: exact
+**Status:** the sources compile with the project's Kotlin version against the Android 36
+SDK, and the JVM tests that need no Robolectric pass (December 2026). Those include exact
 token parity between the bundle JSON and Kotlin, and the measured contrast of every
 authored pair (two authored roles fall short of the specification's own targets —
-see the provenance page). Unit tests, lint and any on-device rendering remain
-outstanding; do not present these screens as device-verified until section D of the
-QA checklist is complete.
+see the provenance page). The Gradle build, the Robolectric suite, lint and any on-device
+rendering remain outstanding; do not present these screens as device-verified until
+section D of the QA checklist is complete.
 
 ---
 
@@ -302,8 +302,8 @@ The Studio previews the user's installed app icons and Android wallpaper color
 seeds. Android exposes wallpaper colors here, not the wallpaper image, so that
 preview uses a clearly approximate gradient; the actual launcher continues to
 show the system wallpaper when Wallpaper is selected. Home widgets are hosted
-through Android's real `AppWidgetHost` and their provider apps. There is no
-weather/calendar aggregation source in this build. LumaOS Pro cannot redesign
+through Android's real `AppWidgetHost` and their provider apps. The preview shows no
+weather or calendar data; those are separate widgets, described below. LumaOS Pro cannot redesign
 Android-controlled surfaces — the system notification shade, Quick Settings, the
 lock screen or the navigation UI — so its own shade and controls panel are built
 from real readings of those systems instead of replacing them.
@@ -325,7 +325,14 @@ uses Android's real reading: it updates while Luma Home receives battery events,
 and otherwise uses Android's 30-minute-or-longer widget refresh; the check time
 is displayed. The system may delay updates and notification-listener access may
 be restricted by the device. Existing clock/date UI and third-party providers
-remain available. Weather, calendar, and photo widgets are not supplied by Luma.
+remain available.
+
+LumaOS Pro also has digital and analog clock, calendar, weather, internal storage and
+screen-time widgets. The calendar widget reads the calendar only after the user allows
+it. The weather widget works in debug builds for coordinates the user enters; release
+builds say that no weather service is configured and send nothing. There is no photo
+widget.
+
 The device checks that remain for wallpaper and widgets are
 [docs/QA_CHECKLIST.md](docs/QA_CHECKLIST.md) §D4 and §D7.
 
@@ -416,8 +423,8 @@ Access is granted by the user in system Settings, and LumaOS Pro restores the pr
 interruption filter when leaving a DND profile when it still owns that filter.
 These features do not alter other apps' notification settings.
 
-Location, calendar-event, and physical-activity triggers are not enabled yet.
-No location or calendar data is accessed by the current implementation.
+Location, calendar-event, and physical-activity triggers are not enabled yet, and
+context profiles read no location or calendar data.
 
 ### Why Views for the home screen and Compose for settings
 
@@ -429,10 +436,10 @@ deliberately, and the flexibility is worth the runtime.
 
 ### State
 
-No instance state is saved or restored — the manifest declares
-`stateNotNeeded="true"`. Everything derives from `StateFlow`s in
-`LauncherViewModel` and from DataStore, so orientation changes and process death
-both rebuild the same screen from the same source.
+What the home screen shows derives from `StateFlow`s in `LauncherViewModel` and from
+DataStore, so orientation changes and process death both rebuild the same screen from
+the same source. Its saved instance state holds only what is in progress: the page it is
+on, a widget that is being added, and whether the first-run tour is starting.
 
 ---
 
@@ -519,18 +526,21 @@ recordings, and it is reached from **Settings → Private → LumaOS Vault**.
   chunked streaming AEAD, so a video is never written to disk in the clear even
   while it plays.
 - **Three independent ways in, one key.** A PIN (stretched with
-  PBKDF2-HMAC-SHA-256 and calibrated per device), device biometrics through the
+  PBKDF2-HMAC-SHA-256 and tied to a key in this phone's Keystore, so that copied
+  files cannot be tried against every PIN), device biometrics through the
   system prompt and a Keystore-bound key, or a 54-character recovery key with a
   built-in checksum. The recovery key restores the original master key on a new
-  phone; biometrics only ever unlock the copy already on this device.
+  phone, or on this one if its Keystore ever loses a key; the PIN and biometrics
+  only ever unlock the copy already on this device.
 - **Storage.** Everything lives in the app's `noBackupFilesDir` with opaque file
   names: no MediaStore entry, no gallery thumbnail, no plaintext cache, no log
   line. Android Auto Backup and device-to-device transfer cannot see it, and a
   test fails the build if a backup rule ever names the directory.
 - **Lifecycle.** Lock on screen-off, conceal the moment the app leaves the
   foreground, lock after an inactivity timeout, `FLAG_SECURE` on every screen and
-  no recents preview. Keys are zeroized on lock; nothing is left decrypted in
-  memory between sessions.
+  no recents preview. An open note, a running recording and unsaved scans go into
+  the vault when it locks. Keys are zeroized on lock, or as soon as a save that was
+  already running is done; nothing is left decrypted in memory between sessions.
 - **Backup.** Optional, explicit and ciphertext-only. Restoring on a new device
   needs the recovery key, and the file's integrity is verified before success is
   shown. The Security Centre reports what is actually true: Protected, Pending,
@@ -578,22 +588,39 @@ verified.
   user-confirmed export or the user's own encrypted backup. The Vault requests
   `CAMERA` and `RECORD_AUDIO` only when the private camera, scanner or recorder is
   opened, and it needs no network permission of its own.
-### Every permission the merged manifest declares
+### Every permission the manifest declares
 
-Ten, each tied to a specific user-initiated behaviour. Nothing here grants
-silent control over other apps.
+Nineteen. Seven of them do nothing until the user agrees: four through an Android
+prompt, three through a switch in Android Settings. `ProjectPermissionsTest` fails if
+this table and `AndroidManifest.xml` stop matching.
 
-| Permission | Why |
-|---|---|
-| `REQUEST_DELETE_PACKAGES` | The user-confirmed uninstall action |
-| `RECEIVE_BOOT_COMPLETED` | Only rebuilds the next inexact context-profile and Focus Protection alarms after a reboot |
-| `POST_NOTIFICATIONS` | Requested only if the user enables context alerts or Focus Protection reminders |
-| `USE_BIOMETRIC` | Optional platform biometric Vault unlock (normal permission, not runtime) |
-| `USE_FINGERPRINT` | The same path on older Android releases |
-| `SET_WALLPAPER` | User-initiated static wallpaper changes only |
-| `CAMERA` | Vault private camera and scanner; requested at the moment of use |
-| `RECORD_AUDIO` | Vault recorder; requested at the moment of use |
-| `BIND_NOTIFICATION_LISTENER_SERVICE` | The optional notification-access grant shared by the Music widget and the launcher shade |
+| Permission | Why | Needs the user's consent |
+|---|---|---|
+| `CAMERA` | Vault private camera and scanner | Prompt, when one is opened |
+| `RECORD_AUDIO` | Vault recorder | Prompt, when a recording starts |
+| `READ_CALENDAR` | The Calendar widget shows the next events; read-only | Prompt, from the widget's settings |
+| `POST_NOTIFICATIONS` | Context alerts and Focus Protection reminders | Prompt, when they are turned on (Android 13+) |
+| `PACKAGE_USAGE_STATS` | Screen Time widget and Focus Protection usage summary. If access was already granted, it also helps to choose the apps on a new home screen | Usage Access in Android Settings |
+| `WRITE_SETTINGS` | Brightness and rotation lock in Quick Controls | Modify system settings in Android Settings |
+| `ACCESS_NOTIFICATION_POLICY` | Do Not Disturb in Quick Controls and in context profiles | Do Not Disturb access in Android Settings |
+| `INTERNET` | The Weather widget. Release builds have no weather service configured, so they connect to nothing | No |
+| `ACCESS_NETWORK_STATE` | Shows the active connection in Quick Controls; skips a weather update while offline | No |
+| `ACCESS_WIFI_STATE` | Shows whether Wi-Fi is on | No |
+| `CHANGE_WIFI_STATE` | The Wi-Fi tile, up to Android 9 only; later versions open Android's own panel | No |
+| `BLUETOOTH` | Shows whether Bluetooth is on, up to Android 11 only | No |
+| `NFC` | Shows whether NFC is on | No |
+| `MODIFY_AUDIO_SETTINGS` | Volume sliders and sound mode in Quick Controls | No |
+| `REQUEST_DELETE_PACKAGES` | Opens Android's uninstall dialog, which asks for confirmation | No |
+| `RECEIVE_BOOT_COMPLETED` | Rebuilds the next inexact context-profile and Focus Protection alarm after a restart | No |
+| `SET_WALLPAPER` | Static wallpaper changes the user starts | No |
+| `USE_BIOMETRIC` | Optional biometric Vault unlock through Android's own prompt | No |
+| `USE_FINGERPRINT` | The same on older Android releases | No |
+
+The build adds one more from AndroidX, `DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`. It
+keeps other apps from sending to receivers inside this one and grants nothing. The
+notification-access grant that the Music widget and the launcher shade share is not in
+the table because Android ties it to a service (`BIND_NOTIFICATION_LISTENER_SERVICE`),
+and only the user can switch it on.
 
 `CAMERA` and `RECORD_AUDIO` are both optional parts of the product: refusing the
 microphone leaves the recorder explaining itself while every other Vault surface
@@ -605,9 +632,10 @@ so with existing content still accessible. Both `<uses-feature>` entries
 Deliberately **not** requested: `QUERY_ALL_PACKAGES` (app discovery uses
 Android's `LauncherApps` API plus a declared `<queries>` block), `KILL_BACKGROUND_PROCESSES`
 and `FORCE_STOP` (LumaOS Pro does not terminate other applications),
-any device-admin binding, and any accessibility service binding
+`WRITE_SECURE_SETTINGS`, any device-admin binding, any accessibility service binding
 (`BIND_ACCESSIBILITY_SERVICE`; Focus Protection no longer uses one), exact-alarm
-or overlay permission. `PACKAGE_USAGE_STATS` is used only for the opt-in Screen Time widget and the opt-in Focus Protection usage summary, both after the user grants Usage Access in system settings. Calendar access is requested only by its widget. The optional Weather widget uses internet access for coordinates entered by the user. See [Widget implementation audit](docs/WIDGET_SYSTEM_AUDIT.md).
+or overlay permission. The widgets are described in the
+[Widget implementation audit](docs/WIDGET_SYSTEM_AUDIT.md).
 
 ---
 
@@ -647,7 +675,7 @@ is checked into this repository.
 
 Location, calendar and physical-activity context triggers are not part of this
 release: context profiles switch on local-time schedules only, and the manifest
-declares no location, calendar or activity-recognition permission. Home-screen widgets are
+declares no location or activity-recognition permission. Home-screen widgets are
 implemented, but their provider consent, configuration and interaction still
 need real-device validation. Android widget host IDs are not remapped after
 system backup/restore, so restored placements may need to be added again. Imported

@@ -13,6 +13,7 @@ import com.lumaos.pro.launcher.core.util.LumaLog
 import com.lumaos.pro.launcher.vault.core.VaultFiles
 import com.lumaos.pro.launcher.vault.core.VaultItemKind
 import com.lumaos.pro.launcher.vault.platform.VaultCapture
+import com.lumaos.pro.launcher.vault.platform.VaultTransientFiles
 import java.io.File
 import java.io.FileInputStream
 import java.text.SimpleDateFormat
@@ -25,9 +26,9 @@ import java.util.Locale
  * The platform encoder cannot write into an encrypted blob directly, so recording
  * goes to a scratch file inside the vault's own staging directory - never to
  * `Music`, `Recordings` or any MediaStore collection - and is encrypted the moment
- * the user stops. If the process dies mid-recording, the leftover scratch file is
- * shredded at the next unlock; nothing half-written can be mistaken for a vault
- * object.
+ * the user stops, leaves, or the Vault locks. If the process dies mid-recording, the
+ * leftover scratch file is shredded at the next unlock; nothing half-written can be
+ * mistaken for a vault object.
  */
 class VaultRecorderActivity : VaultScreenActivity() {
 
@@ -137,7 +138,7 @@ class VaultRecorderActivity : VaultScreenActivity() {
         if (!stoppedCleanly || target == null || !target.isFile || target.length() == 0L) {
             // A recording shorter than a few hundred milliseconds cannot be
             // finalised by the platform encoder; treat it as no recording at all.
-            target?.let { VaultFiles.shred(it) }
+            target?.let { VaultTransientFiles.discard(it) }
             render()
             if (elapsed < 800) {
                 android.widget.Toast.makeText(this, "That was too short to keep.", android.widget.Toast.LENGTH_SHORT).show()
@@ -146,21 +147,30 @@ class VaultRecorderActivity : VaultScreenActivity() {
             }
             return
         }
-        val name = "Recording ${SimpleDateFormat("yyyy-MM-dd HH.mm.ss", Locale.getDefault()).format(Date())}"
-        io({
-            try {
-                FileInputStream(target).use { stream ->
-                    manager.addStream(stream, VaultItemKind.AUDIO, name, "audio/mp4", origin = "recorder")
-                }
-            } finally {
-                VaultFiles.shred(target)
+        encrypt(target, "Recording ${SimpleDateFormat("yyyy-MM-dd HH.mm.ss", Locale.getDefault()).format(Date())}")
+    }
+
+    /** Moves a finished recording into the Vault. The scratch file goes only after that. */
+    private fun encrypt(target: File, name: String) {
+        save("Your last recording could not be encrypted into the Vault.", {
+            FileInputStream(target).use { stream ->
+                manager.addStream(stream, VaultItemKind.AUDIO, name, "audio/mp4", origin = "recorder")
             }
+            VaultFiles.shred(target)
         }) { result ->
-            if (result.isFailure) {
-                android.widget.Toast.makeText(this, "The recording could not be encrypted into the Vault.", android.widget.Toast.LENGTH_LONG).show()
-            }
             render()
+            if (result.isFailure) offerRetry(target, name)
         }
+    }
+
+    private fun offerRetry(target: File, name: String) {
+        android.app.AlertDialog.Builder(this)
+            .setTitle("The recording is not in the Vault yet")
+            .setMessage("It could not be encrypted, usually because the phone is full. It is lost if the Vault locks first.")
+            .setPositiveButton("Try again") { _, _ -> encrypt(target, name) }
+            .setNegativeButton("Delete it") { _, _ -> VaultTransientFiles.discard(target) }
+            .setCancelable(false)
+            .show()
     }
 
     private fun startTicker() {
@@ -194,15 +204,8 @@ class VaultRecorderActivity : VaultScreenActivity() {
         if (recording) stopRecording()
     }
 
-    override fun onDestroy() {
-        if (recording) {
-            runCatching { recorder?.stop() }
-            runCatching { recorder?.release() }
-            recorder = null
-            scratch?.let { VaultFiles.shred(it) }
-            scratch = null
-        }
-        super.onDestroy()
+    override fun onVaultLocking() {
+        if (recording) stopRecording()
     }
 
     private fun formatted(timestampMs: Long): String =

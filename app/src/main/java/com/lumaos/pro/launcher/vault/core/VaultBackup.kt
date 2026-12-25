@@ -222,7 +222,7 @@ object VaultBackup {
             size
         }
         if (!verifyFile(file)) {
-            VaultFiles.shred(file)
+            VaultFiles.shredCiphertext(file)
             throw VaultCryptoException("The backup did not verify")
         }
         return written
@@ -324,7 +324,7 @@ object VaultBackup {
         val masterKey = try {
             VaultKeyring.unwrapWithRecovery(header.info.recoveryWrapper, recoverySecret, header.info.vaultId)
         } catch (e: VaultCryptoException) {
-            throw VaultCryptoException("This recovery key does not open this backup", e)
+            throw VaultWrongRecoveryKeyException(e)
         }
 
         target.ensureDirectories()

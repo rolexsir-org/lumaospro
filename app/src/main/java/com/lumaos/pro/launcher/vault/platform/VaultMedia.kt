@@ -10,6 +10,7 @@ import com.lumaos.pro.launcher.vault.core.VaultObjectReader
 import com.lumaos.pro.launcher.vault.core.VaultObjectStore
 import com.lumaos.pro.launcher.vault.core.VaultPaths
 import java.io.File
+import kotlin.concurrent.thread
 import kotlin.math.max
 import kotlin.math.min
 
@@ -84,7 +85,7 @@ object VaultMediaCache {
     }
 
     fun evict(itemId: String) {
-        cache.snapshot().keys.filter { it.startsWith("$itemId:") }.forEach { cache.remove(it) }
+        cache.snapshot()?.keys.orEmpty().filter { it.startsWith("$itemId:") }.forEach { cache.remove(it) }
     }
 
     /** Called on lock: every decoded pixel of private content is dropped. */
@@ -103,7 +104,7 @@ object VaultMediaCache {
  * exception is `PdfRenderer`, which requires a real, seekable file descriptor.
  * When a scanned document is opened, its plaintext is written to a file inside
  * the vault's own staging directory, shredded the moment the viewer closes, and
- * shredded again on lock or on the next unlock if the process died in between.
+ * otherwise after a lock or at the next unlock if the process died in between.
  *
  * This is a documented, deliberate compromise rather than a silent one: the file
  * never leaves app-private storage, it is never indexed, and it exists for the
@@ -116,8 +117,9 @@ object VaultTransientFiles {
         return paths.stagingFile(".pdf")
     }
 
-    fun purge(paths: VaultPaths) {
-        paths.staging.listFiles()?.forEach { VaultFiles.shred(it) }
+    /** Shreds [file] right away, without making the main thread wait for the disk. */
+    fun discard(file: File) {
+        thread(name = "lumaos-vault-shred") { VaultFiles.shred(file) }
     }
 }
 
@@ -132,32 +134,13 @@ object VaultTransientFiles {
  */
 object VaultCapture {
 
-    fun scratch(paths: VaultPaths, suffix: String): File {
-        paths.ensureDirectories()
-        // Old scratch files can only be leftovers from a killed process.
-        cleanupStale(paths)
-        return paths.stagingFile(suffix)
-    }
-
     /**
-     * Removes staging files left by an interrupted capture.
+     * A new scratch file.
      *
-     * Called at capture start and at unlock; a camera crash, a process kill or a
-     * dead battery therefore leaves at most one stale scratch file, never a
-     * half-written vault object.
+     * Files from a killed process are removed at the next unlock, not here: an earlier
+     * recording can still be waiting in the same folder to be encrypted.
      */
-    fun cleanupStale(paths: VaultPaths, olderThanMs: Long = 60_000L): Int {
-        val cutoff = System.currentTimeMillis() - olderThanMs
-        val files = paths.staging.listFiles() ?: return 0
-        var removed = 0
-        for (file in files) {
-            if (file.lastModified() < cutoff) {
-                VaultFiles.shred(file)
-                removed++
-            }
-        }
-        return removed
-    }
+    fun scratch(paths: VaultPaths, suffix: String): File = paths.stagingFile(suffix)
 }
 
 /**

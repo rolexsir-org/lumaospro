@@ -199,7 +199,9 @@ data class VaultSettings(
      * Additive: an index written before this field existed reads as an empty set,
      * and an older build ignores it, so the format stays compatible both ways.
      */
-    val hiddenApps: List<HiddenApp> = emptyList()
+    val hiddenApps: List<HiddenApp> = emptyList(),
+    /** When [VaultObjectStore.repairWipedKeys] ran. Additive, like [hiddenApps]. */
+    val objectKeysCheckedAtMs: Long = 0L
 ) {
     fun toMap(): Map<String, Any?> = linkedMapOf(
         "autoLockMs" to autoLock.millis,
@@ -208,7 +210,8 @@ data class VaultSettings(
         "recoveryConfirmedAt" to recoveryConfirmedAtMs,
         "recoveryRotatedAt" to recoveryRotatedAtMs,
         "backup" to backup.toMap(),
-        "hiddenApps" to hiddenApps.map { it.toMap() }
+        "hiddenApps" to hiddenApps.map { it.toMap() },
+        "objectKeysCheckedAt" to objectKeysCheckedAtMs
     )
 
     companion object {
@@ -223,7 +226,8 @@ data class VaultSettings(
                 backup = VaultBackupSettings.fromMap(map["backup"] as? Map<*, *>),
                 hiddenApps = (map["hiddenApps"] as? List<*>)
                     ?.mapNotNull { HiddenApp.fromMap(it as? Map<*, *>) }
-                    .orEmpty()
+                    .orEmpty(),
+                objectKeysCheckedAtMs = (map["objectKeysCheckedAt"] as? Number)?.toLong() ?: 0L
             )
         }
     }

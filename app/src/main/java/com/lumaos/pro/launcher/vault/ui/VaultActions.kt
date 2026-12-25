@@ -47,7 +47,7 @@ object VaultActions {
         return PickedFile(uri, resolvedName, mime, size)
     }
 
-    fun promptRename(activity: Activity, manager: VaultManager, item: VaultItem, onDone: () -> Unit) {
+    fun promptRename(activity: VaultScreenActivity, manager: VaultManager, item: VaultItem, onDone: () -> Unit) {
         val input = EditText(activity).apply {
             setText(item.name)
             setSelection(text.length)
@@ -72,9 +72,10 @@ object VaultActions {
             .setPositiveButton("Save") { _, _ ->
                 val name = input.text.toString().trim()
                 if (name.isNotEmpty()) {
-                    manager.ioExecutor.execute {
-                        runCatching { manager.rename(item, name) }
-                        activity.runOnUiThread { onDone() }
+                    val failure = "The new name was not saved."
+                    activity.save(failure, { manager.rename(item, name) }) { result ->
+                        if (result.isFailure) Toast.makeText(activity, failure, Toast.LENGTH_LONG).show()
+                        onDone()
                     }
                 }
             }
@@ -82,14 +83,15 @@ object VaultActions {
             .show()
     }
 
-    fun confirmDelete(activity: Activity, manager: VaultManager, item: VaultItem, onDone: () -> Unit) {
+    /** [onDone] runs once the item is really gone, and not when deleting it failed. */
+    fun confirmDelete(activity: VaultScreenActivity, manager: VaultManager, item: VaultItem, onDone: () -> Unit) {
         android.app.AlertDialog.Builder(activity)
             .setTitle("Delete this item?")
             .setMessage("\"${item.name}\" will be removed from the Vault. This cannot be undone, and it will be absent from future backups.")
             .setPositiveButton("Delete") { _, _ ->
-                manager.ioExecutor.execute {
-                    runCatching { manager.delete(item) }
-                    activity.runOnUiThread { onDone() }
+                val failure = "The item could not be deleted. It is still in the Vault."
+                activity.save(failure, { manager.delete(item) }) { result ->
+                    if (result.isSuccess) onDone() else Toast.makeText(activity, failure, Toast.LENGTH_LONG).show()
                 }
             }
             .setNegativeButton("Keep", null)

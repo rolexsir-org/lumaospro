@@ -62,7 +62,7 @@ class VaultObjectStore(private val paths: VaultPaths, private val masterKey: Byt
             val wrapped = wrapDek(dek, objectId)
             return Stored(objectId, VaultEncoding.base64(wrapped.iv), VaultEncoding.base64(wrapped.ciphertext), plaintextBytes)
         } catch (e: Exception) {
-            VaultFiles.shred(staging)
+            VaultFiles.shredCiphertext(staging)
             throw e
         } finally {
             VaultCrypto.zeroize(dek)
@@ -143,7 +143,38 @@ class VaultObjectStore(private val paths: VaultPaths, private val masterKey: Byt
      * overwrite itself.
      */
     fun delete(itemId: String) {
-        VaultFiles.shred(paths.objectFile(itemId))
+        VaultFiles.shredCiphertext(paths.objectFile(itemId))
+    }
+
+    /**
+     * Gives items saved under a wiped key their real key back.
+     *
+     * Before this was fixed, a lock could wipe the master key while a save was still
+     * using it. The content of such an item is intact, but its data key is wrapped
+     * under a key of zeros, so it is listed and does not open.
+     *
+     * Every item has to be tried, so the result records that this was done and later
+     * unlocks skip it. An index last written by an older build has no such record and
+     * is checked again, which is right: that build can still make the mistake.
+     */
+    fun repairWipedKeys(index: VaultIndex): VaultIndex {
+        if (index.settings.objectKeysCheckedAtMs > 0L) return index
+        val wiped = VaultObjectStore(paths, ByteArray(VaultCrypto.KEY_BYTES))
+        val items = index.items.map { item ->
+            if (runCatching { VaultCrypto.zeroize(unwrapDek(item)) }.isSuccess) return@map item
+            val dek = runCatching { wiped.unwrapDek(item) }.getOrNull() ?: return@map item
+            try {
+                val wrapped = wrapDek(dek, item.id)
+                item.copy(
+                    dekIv = VaultEncoding.base64(wrapped.iv),
+                    wrappedDek = VaultEncoding.base64(wrapped.ciphertext)
+                )
+            } finally {
+                VaultCrypto.zeroize(dek)
+            }
+        }
+        val settings = index.settings.copy(objectKeysCheckedAtMs = System.currentTimeMillis())
+        return index.copy(items = items, settings = settings)
     }
 
     /** Removes encrypted payloads that no index entry references. */
@@ -153,7 +184,7 @@ class VaultObjectStore(private val paths: VaultPaths, private val masterKey: Byt
         // Shredded rather than unlinked: an orphan is the leftover half of a
         // deletion or of an interrupted import, and it is still ciphertext of
         // private content.
-        orphans.forEach { VaultFiles.shred(it) }
+        orphans.forEach { VaultFiles.shredCiphertext(it) }
         return orphans.size
     }
 
@@ -164,6 +195,7 @@ class VaultObjectStore(private val paths: VaultPaths, private val masterKey: Byt
     }
 
     private fun wrapDek(dek: ByteArray, objectId: String): VaultCrypto.Sealed {
+        VaultKeyring.requireLiveMasterKey(masterKey)
         val wrapperKey = VaultKeyring.objectKeyWrapperKey(masterKey, objectId)
         return try {
             VaultCrypto.seal(wrapperKey, dek, aad(objectId))

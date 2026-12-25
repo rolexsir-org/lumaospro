@@ -8,7 +8,8 @@ import com.lumaos.pro.launcher.backup.MiniJson
  * ```
  *  Vault Master Key (VMK)          32 random bytes, never leaves the device
  *      |                             never derived from the PIN or from anything personal
- *      +-- pin wrapper       AES-256-GCM under PBKDF2(PIN, salt, iterations)
+ *      +-- pin wrapper       AES-256-GCM under PBKDF2(PIN, salt, iterations),
+ *      |                     tied to this phone by an HMAC key in its Keystore
  *      +-- recovery wrapper  AES-256-GCM under HKDF(recovery secret, salt)
  *      +-- biometric wrapper AES-256-GCM under a device-bound Keystore key
  *      |
@@ -26,7 +27,8 @@ import com.lumaos.pro.launcher.backup.MiniJson
  * authentication paths interchangeable: PIN, biometrics and recovery key all end
  * at the same master key, so content stays readable no matter which path is used
  * - and a lost PIN or a wiped Keystore never orphans the data while the recovery
- * key still exists.
+ * key still exists. A wiped Keystore does take the PIN and biometrics with it: the
+ * recovery key is then the only way in.
  *
  * Serialised form ("keyring.json") contains only ciphertext, salts, IVs and
  * iteration counts. It is not secret, but it lives in the vault's private,
@@ -40,7 +42,15 @@ object VaultKeyring {
     /** File name inside the vault directory. */
     const val FILE_NAME = "keyring.json"
 
+    /**
+     * PBKDF2 alone. Still read, and still written on a phone without a usable
+     * Keystore, but whoever copies the vault's files can try every 6-digit PIN
+     * against it in seconds.
+     */
     const val PIN_SCHEME = "pin-pbkdf2-sha256-aesgcm-v1"
+
+    /** PBKDF2 plus an HMAC under a key that cannot leave this phone. */
+    const val PIN_DEVICE_SCHEME = "pin-pbkdf2-sha256-keystore-hmac-aesgcm-v2"
     const val RECOVERY_SCHEME = "recovery-hkdf-sha256-aesgcm-v1"
     const val BIOMETRIC_SCHEME = "biometric-keystore-aesgcm-v1"
 
@@ -68,6 +78,9 @@ object VaultKeyring {
     /** HKDF domain separation for the recovery wrapper. */
     private const val RECOVERY_INFO = "lumaos/vault/recovery-wrap/v1"
 
+    /** HKDF domain separation for the PIN wrapper that is tied to the phone. */
+    private const val PIN_DEVICE_INFO = "lumaos/vault/pin-device-wrap/v2"
+
     /** A fresh, independent 256-bit vault master key. */
     fun newMasterKey(): ByteArray = VaultCrypto.newKey()
 
@@ -81,6 +94,9 @@ object VaultKeyring {
      * The PIN itself is never stored, and neither is its derivation: only the
      * random salt, the iteration count and the AES-GCM ciphertext of the master
      * key are written to disk.
+     *
+     * With a [deviceKey] that works, the wrapper can only be opened on this phone
+     * ([PIN_DEVICE_SCHEME]). Without one it falls back to [PIN_SCHEME].
      */
     fun wrapWithPin(
         vmk: ByteArray,
@@ -88,16 +104,20 @@ object VaultKeyring {
         vaultId: String,
         salt: ByteArray = VaultCrypto.randomBytes(VaultCrypto.SALT_BYTES),
         iterations: Int = DEFAULT_PBKDF2_ITERATIONS,
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        deviceKey: VaultGuardAuthenticator? = null
     ): VaultWrappedKey {
-        require(vmk.size == VaultCrypto.KEY_BYTES) { "master key must be 256 bits" }
+        requireLiveMasterKey(vmk)
         require(iterations >= MIN_PBKDF2_ITERATIONS) { "PIN KDF iterations below the floor" }
         require(iterations <= MAX_PBKDF2_ITERATIONS) { "PIN KDF iterations above the ceiling" }
-        val kek = VaultCrypto.pbkdf2Sha256(pin, salt, iterations)
+        val stretched = VaultCrypto.pbkdf2Sha256(pin, salt, iterations)
+        var tied: ByteArray? = null
         try {
-            val sealed = VaultCrypto.seal(kek, vmk, aad(PIN_SCHEME, vaultId))
+            tied = deviceKey?.let { provenDeviceKek(stretched, salt, it) }
+            val scheme = if (tied != null) PIN_DEVICE_SCHEME else PIN_SCHEME
+            val sealed = VaultCrypto.seal(tied ?: stretched, vmk, aad(scheme, vaultId))
             return VaultWrappedKey(
-                scheme = PIN_SCHEME,
+                scheme = scheme,
                 salt = salt,
                 iterations = iterations,
                 iv = sealed.iv,
@@ -106,7 +126,7 @@ object VaultKeyring {
                 createdAtMs = nowMs
             )
         } finally {
-            VaultCrypto.zeroize(kek)
+            VaultCrypto.zeroize(stretched, tied)
         }
     }
 
@@ -117,17 +137,78 @@ object VaultKeyring {
      * [VaultCryptoException]; there is no way to distinguish "wrong PIN" from
      * "corrupted wrapper" cryptographically, and callers must treat both as a
      * failed attempt.
+     *
+     * A wrapper tied to this phone also needs [deviceKey]. When that key is missing or
+     * refuses to work, no PIN can be checked at all, which is not a wrong PIN: that is
+     * [VaultDeviceKeyException].
      */
-    fun unwrapWithPin(wrapper: VaultWrappedKey, pin: CharArray, vaultId: String): ByteArray {
-        require(wrapper.scheme == PIN_SCHEME) { "not a PIN wrapper" }
+    fun unwrapWithPin(
+        wrapper: VaultWrappedKey,
+        pin: CharArray,
+        vaultId: String,
+        deviceKey: VaultGuardAuthenticator? = null
+    ): ByteArray {
+        require(wrapper.scheme == PIN_SCHEME || wrapper.scheme == PIN_DEVICE_SCHEME) { "not a PIN wrapper" }
         require(wrapper.iterations >= MIN_PBKDF2_ITERATIONS) { "PIN KDF iterations below the floor" }
         require(wrapper.iterations <= MAX_PBKDF2_ITERATIONS) { "PIN KDF iterations above the ceiling" }
-        val kek = VaultCrypto.pbkdf2Sha256(pin, wrapper.salt, wrapper.iterations)
+        val needsDevice = wrapper.scheme == PIN_DEVICE_SCHEME
+        if (needsDevice && deviceKey?.isInitialised() != true) throw VaultDeviceKeyException()
+        val stretched = VaultCrypto.pbkdf2Sha256(pin, wrapper.salt, wrapper.iterations)
+        var tied: ByteArray? = null
         return try {
-            VaultCrypto.open(kek, wrapper.iv, wrapper.wrapped, aad(PIN_SCHEME, vaultId))
+            if (needsDevice) {
+                tied = deviceKek(stretched, wrapper.salt, deviceKey!!) ?: throw VaultDeviceKeyException()
+            }
+            VaultCrypto.open(tied ?: stretched, wrapper.iv, wrapper.wrapped, aad(wrapper.scheme, vaultId))
         } finally {
-            VaultCrypto.zeroize(kek)
+            VaultCrypto.zeroize(stretched, tied)
         }
+    }
+
+    /**
+     * Turns the stretched PIN into a key that only this phone can compute.
+     *
+     * [deviceKey] never leaves the Keystore, so a copy of the vault's files gives an
+     * attacker nothing to test a guess against. The stretched PIN goes into the result
+     * as well: even a Keystore that is broken cannot make this weaker than PBKDF2.
+     */
+    private fun deviceKek(stretched: ByteArray, salt: ByteArray, deviceKey: VaultGuardAuthenticator): ByteArray? {
+        val tag = deviceKey.sign(stretched) ?: return null
+        val material = stretched + tag
+        return try {
+            VaultCrypto.hkdf(material, salt, PIN_DEVICE_INFO)
+        } finally {
+            VaultCrypto.zeroize(tag, material)
+        }
+    }
+
+    /**
+     * [deviceKek] for a new wrapper, or null when this phone cannot be relied on.
+     *
+     * The new wrapper is about to replace one that works, so the key has to give the
+     * same answer twice first.
+     */
+    private fun provenDeviceKek(stretched: ByteArray, salt: ByteArray, deviceKey: VaultGuardAuthenticator): ByteArray? {
+        deviceKey.ensureInitialised()
+        val first = deviceKek(stretched, salt, deviceKey) ?: return null
+        val second = deviceKek(stretched, salt, deviceKey)
+        if (second != null && VaultCrypto.constantTimeEquals(first, second)) {
+            VaultCrypto.zeroize(second)
+            return first
+        }
+        VaultCrypto.zeroize(first, second)
+        return null
+    }
+
+    /**
+     * Refuses to wrap anything with a master key that has been wiped.
+     *
+     * The key of a locked vault is an array of zeros. What is wrapped with that can
+     * never be opened again, so it has to fail here instead of looking like a success.
+     */
+    internal fun requireLiveMasterKey(vmk: ByteArray) {
+        require(vmk.size == VaultCrypto.KEY_BYTES) { "master key must be 256 bits" }
+        if (vmk.all { it == 0.toByte() }) throw VaultLockedException()
     }
 
     // ------------------------------------------------------------------
@@ -151,7 +232,7 @@ object VaultKeyring {
         salt: ByteArray = VaultCrypto.randomBytes(VaultCrypto.SALT_BYTES),
         nowMs: Long = System.currentTimeMillis()
     ): VaultWrappedKey {
-        require(vmk.size == VaultCrypto.KEY_BYTES) { "master key must be 256 bits" }
+        requireLiveMasterKey(vmk)
         require(recoverySecret.size == VaultRecoveryCode.SECRET_BYTES) { "recovery secret must be 256 bits" }
         val kek = VaultCrypto.hkdf(recoverySecret, salt, RECOVERY_INFO)
         try {

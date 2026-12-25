@@ -3,6 +3,9 @@ package com.lumaos.pro.launcher.vault.core
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.RandomAccessFile
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 
 /**
  * Physical layout of a vault.
@@ -25,6 +28,14 @@ import java.io.IOException
 class VaultPaths(val root: File) {
 
     val keyRing: File get() = File(root, VaultKeyring.FILE_NAME)
+
+    /**
+     * The previous key ring, which older versions kept.
+     *
+     * It still opens with a PIN or recovery key that has been replaced since, so it is
+     * no longer written and is removed at the first unlock.
+     */
+    val oldKeyRing: File get() = File(root, VaultKeyring.FILE_NAME + ".bak")
     val metadata: File get() = File(root, "meta.bin")
     val metadataBackup: File get() = File(root, "meta.bin.bak")
     val guard: File get() = File(root, "guard.json")
@@ -69,7 +80,8 @@ class VaultPaths(val root: File) {
     }
 
     /**
-     * Removes every in-flight file; called at unlock and at lock.
+     * Removes every in-flight file; called at unlock and after a lock, once the saves
+     * that were still running are done.
      *
      * Staging can hold the only plaintext Vault ever writes (a PDF handed to the
      * system renderer, a recorder scratch file), so it is shredded rather than
@@ -80,7 +92,11 @@ class VaultPaths(val root: File) {
         val children = staging.listFiles() ?: return
         for (child in children) {
             runCatching {
-                if (child.isDirectory) VaultFiles.deleteRecursively(child) else VaultFiles.shred(child)
+                when {
+                    child.isDirectory -> VaultFiles.deleteRecursively(child)
+                    child.extension in CIPHERTEXT -> VaultFiles.shredCiphertext(child)
+                    else -> VaultFiles.shred(child)
+                }
             }
         }
     }
@@ -89,6 +105,9 @@ class VaultPaths(val root: File) {
 
     companion object {
         private val OBJECT_ID = Regex("^[0-9a-f]{32}$")
+
+        /** Staging files that are encrypted already: half an import, half a backup. */
+        private val CIPHERTEXT = setOf("obj", "lvbk")
     }
 
     /** Bytes currently occupied by encrypted objects. */
@@ -116,13 +135,7 @@ object VaultFiles {
             // Keep one previous copy for the metadata index; harmless elsewhere.
             runCatching { target.copyTo(File(target.parentFile, target.name + ".bak"), overwrite = true) }
         }
-        if (!temp.renameTo(target)) {
-            // Some filesystems refuse to rename over an existing file.
-            if (!target.delete() || !temp.renameTo(target)) {
-                temp.delete()
-                throw IOException("Could not commit ${target.name}")
-            }
-        }
+        replace(temp, target)
     }
 
     fun writeBytesAtomically(target: File, bytes: ByteArray) =
@@ -144,11 +157,22 @@ object VaultFiles {
             out.flush()
             out.fd.sync()
         }
-        if (!temp.renameTo(target)) {
-            if (!target.delete() || !temp.renameTo(target)) {
-                temp.delete()
-                throw IOException("Could not commit ${target.name}")
-            }
+        replace(temp, target)
+    }
+
+    /**
+     * Moves [temp] over [target] in one step.
+     *
+     * `Files.move` rather than `File.renameTo`, because it replaces an existing file
+     * on every platform. When it fails the old file is still there: this is how the
+     * key ring is written, and losing both copies of that loses the vault.
+     */
+    private fun replace(temp: File, target: File) {
+        try {
+            Files.move(temp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE)
+        } catch (e: IOException) {
+            temp.delete()
+            throw IOException("Could not commit ${target.name}", e)
         }
     }
 
@@ -160,25 +184,34 @@ object VaultFiles {
      * the window rather than guaranteeing erasure - which is stated plainly in
      * the Privacy notes instead of being claimed.
      */
-    fun shred(file: File) {
+    fun shred(file: File) = shred(file, Long.MAX_VALUE)
+
+    /**
+     * [shred] for a file that is encrypted anyway.
+     *
+     * Its data key is what makes it unreadable, so overwriting the start is enough;
+     * rewriting all of a long video would only keep the user waiting.
+     */
+    fun shredCiphertext(file: File) = shred(file, CIPHERTEXT_SHRED_BYTES)
+
+    private fun shred(file: File, limit: Long) {
         if (!file.isFile) {
             file.delete()
             return
         }
         runCatching {
-            val length = file.length().coerceAtMost(8L * 1024 * 1024)
-            if (length > 0) {
-                FileOutputStream(file).use { out ->
-                    val zeros = ByteArray(8 * 1024)
-                    var written = 0L
-                    while (written < length) {
-                        val chunk = minOf(zeros.size.toLong(), length - written).toInt()
-                        out.write(zeros, 0, chunk)
-                        written += chunk
-                    }
-                    out.flush()
-                    out.fd.sync()
+            // Opened in place. A plain output stream would empty the file first, which
+            // frees the old blocks instead of overwriting them.
+            RandomAccessFile(file, "rw").use { out ->
+                val length = minOf(out.length(), limit)
+                val zeros = ByteArray(64 * 1024)
+                var written = 0L
+                while (written < length) {
+                    val chunk = minOf(zeros.size.toLong(), length - written).toInt()
+                    out.write(zeros, 0, chunk)
+                    written += chunk
                 }
+                out.fd.sync()
             }
         }
         runCatching { file.delete() }
@@ -189,4 +222,6 @@ object VaultFiles {
         if (file.isDirectory) file.listFiles()?.forEach { deleteRecursively(it) }
         file.delete()
     }
+
+    private const val CIPHERTEXT_SHRED_BYTES = 8L * 1024 * 1024
 }
